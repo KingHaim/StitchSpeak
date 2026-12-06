@@ -11,11 +11,11 @@ import { hasFreePreviewAvailable } from '../services/translationPreviewStore.js'
 import { CREDIT_PACKS, getCreditPack } from '../services/pricing.js';
 import { hasActiveBetaAccess } from '../services/betaApplicationStore.js';
 import {
-  createLemonSqueezyCheckout,
-  getLemonSqueezyOrderReceipt,
-  isLemonSqueezyConfigured,
-  isLemonSqueezyWebhookConfigured,
-} from '../services/lemonSqueezy.js';
+  createStripeCheckout,
+  getStripeReceiptUrl,
+  isStripeConfigured,
+  isStripeWebhookConfigured,
+} from '../services/stripeCheckout.js';
 
 const router = Router();
 
@@ -38,7 +38,7 @@ router.get('/', (req, res: Response) => {
 
 // Public catalogue of purchasable credit packs (server is the source of truth).
 router.get('/packages', (_req: Request, res: Response) => {
-  res.json({ packages: CREDIT_PACKS, paymentsEnabled: isLemonSqueezyConfigured() });
+  res.json({ packages: CREDIT_PACKS, paymentsEnabled: isStripeConfigured() });
 });
 
 router.get('/orders', (req: Request, res: Response) => {
@@ -59,27 +59,26 @@ router.get(
     }
 
     try {
-      const receiptUrl = await getLemonSqueezyOrderReceipt(orderId);
+      const receiptUrl = await getStripeReceiptUrl(orderId);
       res.setHeader('Cache-Control', 'no-store');
       res.redirect(receiptUrl);
     } catch (err) {
-      console.error('[credits/receipt] Lemon Squeezy error:', err);
+      console.error('[credits/receipt] Stripe error:', err);
       res.status(502).json({ error: 'Could not open this invoice. Please try again.' });
     }
   },
 );
 
 /**
- * Start a Lemon Squeezy checkout for a credit pack. Credits are NOT granted
- * here — they are only added by the signature-verified webhook after Lemon Squeezy
- * confirms payment. This is what closes the "free credits" hole: the client can
- * no longer add to its own balance.
+ * Start a Stripe Managed Payments checkout for a credit pack. Credits are NOT
+ * granted here — they are only added by the signature-verified webhook after
+ * Stripe confirms payment. The client can no longer add to its own balance.
  */
 router.post('/checkout', checkoutRateLimit, async (req: Request, res: Response) => {
   const { userSub, userEmail } = req as AuthenticatedRequest;
-  if (!isLemonSqueezyConfigured()) {
-    if (!isLemonSqueezyWebhookConfigured()) {
-      console.error('[credits/checkout] LEMON_SQUEEZY_WEBHOOK_SECRET is missing; refusing checkout.');
+  if (!isStripeConfigured()) {
+    if (!isStripeWebhookConfigured()) {
+      console.error('[credits/checkout] STRIPE_WEBHOOK_SECRET is missing; refusing checkout.');
     }
     res.status(503).json({ error: 'Payments are not configured.' });
     return;
@@ -95,7 +94,7 @@ router.post('/checkout', checkoutRateLimit, async (req: Request, res: Response) 
   const origin = req.headers.origin || process.env.FRONTEND_URL?.split(',')[0] || '';
 
   try {
-    const url = await createLemonSqueezyCheckout({
+    const url = await createStripeCheckout({
       pack,
       userSub,
       userEmail,
@@ -103,7 +102,7 @@ router.post('/checkout', checkoutRateLimit, async (req: Request, res: Response) 
     });
     res.json({ url });
   } catch (err) {
-    console.error('[credits/checkout] Lemon Squeezy error:', err);
+    console.error('[credits/checkout] Stripe error:', err);
     res.status(502).json({ error: 'Could not start checkout. Please try again.' });
   }
 });

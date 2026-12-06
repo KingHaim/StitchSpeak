@@ -18,7 +18,7 @@ describe('orderPaymentCoversDiscountedTotal', () => {
     })).toEqual({ ok: true, amountPaidCents: 0 });
   });
 
-  it('rejects a real underpayment below Lemon discounted subtotal', () => {
+  it('rejects a real underpayment below the discounted subtotal', () => {
     expect(orderPaymentCoversDiscountedTotal({
       subtotal: 700,
       discountTotal: 0,

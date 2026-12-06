@@ -37,7 +37,7 @@
       <p>
         Innovai Studio S.L. is the data controller for the personal data described in
         this policy, unless a third-party provider acts as an independent controller
-        for its own service, such as Lemon Squeezy checkout or Google sign-in.
+        for its own service, such as Stripe checkout or Google sign-in.
       </p>
 
       <h2>2. Information we process</h2>
@@ -45,7 +45,7 @@
         <li><strong>Account data:</strong> your email address and name, plus a password hash for email accounts; or basic Google account information such as Google user ID, name, email address, and profile image.</li>
         <li><strong>Pattern files:</strong> files you upload for translation, including PDFs, DOCX, TXT, or RTF files.</li>
         <li><strong>Generated content:</strong> translated HTML, extracted text, thumbnails, export metadata, glossary lookups, and chat messages about a translated pattern.</li>
-        <li><strong>Credit and payment records:</strong> credit balance, checkout session references, Lemon Squeezy webhook event IDs, order references, and transaction metadata needed to grant credits and avoid duplicate grants.</li>
+        <li><strong>Credit and payment records:</strong> credit balance, checkout session references, Stripe webhook event IDs, order references, and transaction metadata needed to grant credits and avoid duplicate grants.</li>
         <li><strong>Technical data:</strong> secure session identifiers, local guest history, aggregated metrics, error status, timestamps, and request IDs needed to operate and secure the service. Request logs do not intentionally include pattern content or resource identifiers.</li>
         <li><strong>Legal acknowledgements:</strong> the version and timestamp of the assisted-processing notice confirmed before a translation.</li>
       </ul>
@@ -95,10 +95,10 @@
 
       <h2>6. Payments</h2>
       <p>
-        Credit purchases are handled by Lemon Squeezy checkout. Lemon Squeezy may
-        process payment details as an independent provider under its own terms and
-        privacy policy. StitchSpeak stores the information needed to reconcile orders,
-        credit balances, and webhook events.
+        Credit purchases are handled by Stripe Managed Payments. Stripe is the merchant
+        of record and may process payment details as an independent provider under its
+        own terms and privacy policy. StitchSpeak stores the information needed to
+        reconcile orders, credit balances, and webhook events.
       </p>
 
       <h2>7. Storage and retention</h2>
@@ -132,7 +132,7 @@
         We do not sell your personal data. We share data only with providers needed
         to operate StitchSpeak: Railway and Vercel for hosting, Cloudflare R2 for
         encrypted backups, Google for sign-in and Gemini processing, OpenAI for assisted
-        tech editing, Resend for account email, Lemon Squeezy for checkout and payment
+        tech editing, Resend for account email, Stripe for checkout and payment
         reconciliation, and PostHog (EU, eu.i.posthog.com) for product analytics and,
         only if you consent, session recording of signed-in use. We may send your
         account email and name to PostHog when you have consented. We do not send

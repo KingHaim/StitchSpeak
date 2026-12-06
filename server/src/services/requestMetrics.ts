@@ -25,7 +25,7 @@ const emptySummary = (): RequestMetricSummary => ({
 export function requestGroup(pathname: string): RequestGroup {
   if (pathname.startsWith('/api/translate')) return 'translation';
   if (pathname.startsWith('/api/auth')) return 'auth';
-  if (pathname.startsWith('/api/credits') || pathname.startsWith('/api/lemon-squeezy')) return 'payments';
+  if (pathname.startsWith('/api/credits') || pathname.startsWith('/api/stripe')) return 'payments';
   return 'api';
 }
 

@@ -5,8 +5,8 @@ const healthy = {
   gemini: true,
   openai: true,
   googleOAuth: true,
-  lemonSqueezy: true,
-  lemonSqueezyWebhook: true,
+  stripe: true,
+  stripeWebhook: true,
   credits: true,
   patterns: true,
   authSession: true,
@@ -15,11 +15,11 @@ const healthy = {
 
 describe('isProductionReady', () => {
   it('fails when checkout is not configured', () => {
-    expect(isProductionReady({ ...healthy, lemonSqueezy: false })).toBe(false);
+    expect(isProductionReady({ ...healthy, stripe: false })).toBe(false);
   });
 
   it('fails when payment confirmation cannot be verified', () => {
-    expect(isProductionReady({ ...healthy, lemonSqueezyWebhook: false })).toBe(false);
+    expect(isProductionReady({ ...healthy, stripeWebhook: false })).toBe(false);
   });
 
   it('passes only when every revenue dependency is healthy', () => {

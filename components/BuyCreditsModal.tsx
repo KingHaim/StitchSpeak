@@ -135,15 +135,13 @@ export const BuyCreditsModal: React.FC<BuyCreditsModalProps> = ({
 
           <div className="mb-4 rounded-lg border border-outline-variant/30 bg-surface-container-low px-3 py-3 text-xs leading-relaxed text-on-surface-variant">
             Prices are in EUR and include applicable taxes. If you pay in another currency,
-            PayPal or your bank will apply its exchange rate. You&apos;ll see the final
-            converted amount before confirming.
+            you&apos;ll see the final converted amount before confirming.
           </div>
 
           <p className="mb-4 text-xs leading-relaxed text-on-surface-variant">
-            Payment is processed by Lemon Squeezy, the merchant of record for this purchase.
-            StitchSpeak does not store your card details. Statutory refund and withdrawal
-            rights still apply where the law requires them, and are handled under applicable
-            law and Lemon Squeezy&apos;s process.
+            Payment is processed by Stripe Managed Payments, the merchant of record for
+            this purchase. StitchSpeak does not store your card details. Statutory refund
+            and withdrawal rights still apply where the law requires them.
           </p>
 
           <label className="mb-4 flex items-start gap-3 text-xs leading-relaxed text-on-surface">
@@ -206,7 +204,7 @@ export const BuyCreditsModal: React.FC<BuyCreditsModalProps> = ({
         <div className="bg-surface-container-low px-4 sm:px-6 py-3 border-t border-outline-variant/20 text-center">
           <p className="text-xs text-on-surface-variant/70 flex items-center justify-center gap-1">
             <LockIcon className="w-3 h-3" />
-            Secure payment powered by Lemon Squeezy
+            Secure payment powered by Stripe
           </p>
         </div>
       </div>

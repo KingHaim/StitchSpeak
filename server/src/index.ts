@@ -9,7 +9,7 @@ import glossaryRouter from './routes/glossary.js';
 import translationMemoryRouter from './routes/translationMemory.js';
 import gradingRouter from './routes/grading.js';
 import patternsRouter from './routes/patterns.js';
-import lemonSqueezyWebhookRouter from './routes/lemonSqueezyWebhook.js';
+import stripeWebhookRouter from './routes/stripeWebhook.js';
 import betaApplicationsRouter from './routes/betaApplications.js';
 import feedbackRouter from './routes/feedback.js';
 import adminRouter from './routes/admin.js';
@@ -21,9 +21,9 @@ import {
 } from './services/creditStore.js';
 import { patternStoreHealth } from './services/patternStore.js';
 import {
-  isLemonSqueezyConfigured,
-  isLemonSqueezyWebhookConfigured,
-} from './services/lemonSqueezy.js';
+  isStripeConfigured,
+  isStripeWebhookConfigured,
+} from './services/stripeCheckout.js';
 import { isProductionReady } from './services/readiness.js';
 import { getDeployedCommit } from './services/deployedCommit.js';
 import { isAuthEmailConfigured } from './services/authEmail.js';
@@ -109,9 +109,9 @@ app.use(
   }),
 );
 
-// The Lemon Squeezy webhook must see the raw, unparsed body for signature verification,
+// The Stripe webhook must see the raw, unparsed body for signature verification,
 // so mount it BEFORE express.json(). (The router applies its own raw parser.)
-app.use('/api/lemon-squeezy/webhook', lemonSqueezyWebhookRouter);
+app.use('/api/stripe/webhook', stripeWebhookRouter);
 
 const regularJson = express.json({ limit: '256kb' });
 const patternJson = express.json({ limit: '20mb' });
@@ -172,8 +172,8 @@ app.get('/health/deep', (_req, res) => {
         gemini: Boolean(process.env.GEMINI_API_KEY?.trim()),
         openai: Boolean(process.env.OPENAI_API_KEY?.trim()),
         googleOAuth: Boolean(process.env.GOOGLE_CLIENT_ID?.trim()),
-        lemonSqueezy: isLemonSqueezyConfigured(),
-        lemonSqueezyWebhook: isLemonSqueezyWebhookConfigured(),
+        stripe: isStripeConfigured(),
+        stripeWebhook: isStripeWebhookConfigured(),
         authSession: Boolean(process.env.AUTH_SESSION_SECRET?.trim()),
         authEmail: isAuthEmailConfigured(),
       },
