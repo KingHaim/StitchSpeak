@@ -75,7 +75,7 @@ export const CreditProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     url.searchParams.delete('checkout');
     window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
 
-    // Webhooks can arrive just after Lemon Squeezy redirects the browser.
+    // Webhooks can arrive just after Stripe redirects the browser.
     // Reconcile repeatedly so the user does not have to refresh manually.
     const expectation = readCheckoutExpectation();
     let finished = false;

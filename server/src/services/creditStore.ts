@@ -58,7 +58,7 @@ db.exec(`
   )
 `);
 
-// Paid (or not-yet-paid) Lemon Squeezy orders that could not be credited.
+// Paid (or not-yet-paid) Stripe orders that could not be credited.
 // Survives webhook retries so a captured payment is never dropped without a
 // local record. Safe additive migration on existing credits.db files.
 db.exec(`

@@ -7,8 +7,6 @@ import {
 import { useModalA11y } from '../hooks/useModalA11y';
 import { CloseIcon } from './icons/CloseIcon';
 
-const ORDER_PORTAL_URL = 'https://app.lemonsqueezy.com/my-orders';
-
 interface BillingHistoryModalProps {
   isOpen: boolean;
   idToken: string | null;
@@ -196,15 +194,7 @@ export const BillingHistoryModal: React.FC<BillingHistoryModalProps> = ({
 
         <footer className="border-t border-outline-variant/30 bg-surface-container-low px-5 py-3 sm:px-6">
           <p className="text-xs text-on-surface-variant">
-            Can’t find a purchase?{' '}
-            <a
-              href={ORDER_PORTAL_URL}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="font-semibold text-primary underline decoration-primary/30 underline-offset-2 hover:decoration-primary"
-            >
-              Open the order portal
-            </a>
+            Stripe emails a receipt for each purchase. Older Lemon Squeezy receipts are no longer opened from here.
           </p>
         </footer>
       </div>

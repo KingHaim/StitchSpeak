@@ -1,45 +1,17 @@
-import { getCreditPack } from './pricing.js';
-import { orderPaymentCoversDiscountedTotal } from './paymentValidation.js';
 import {
   clearUnappliedOrder,
   dismissPaymentOrder,
   getUnappliedOrder,
   hasPaymentOrder,
-  isCreditAccountDeleted,
   listPaymentOrderIds,
   listUnappliedOrders,
   recordPurchaseAndGrantCredits,
   type UnappliedOrderRow,
 } from './creditStore.js';
-import {
-  listLemonSqueezyOrdersSince,
-  type LemonSqueezyListedOrder,
-} from './lemonSqueezy.js';
+import { isStripeConfigured, listStripeCheckoutsSince, type StripeListedCheckout } from './stripeCheckout.js';
+import { adminGrantFromStripeSnapshot, snapshotFromStoredPayload } from './stripeFulfillment.js';
 
 export const PAYMENT_RECONCILE_WINDOW_DAYS = 7;
-
-interface StoredWebhookPayload {
-  meta?: {
-    custom_data?: {
-      sub?: unknown;
-      packId?: unknown;
-      credits?: unknown;
-    };
-  };
-  data?: {
-    attributes?: {
-      user_email?: unknown;
-      subtotal?: unknown;
-      total?: unknown;
-      discount_total?: unknown;
-    };
-  };
-}
-
-function numberFromUnknown(value: unknown): number | null {
-  const n = typeof value === 'number' ? value : Number(value);
-  return Number.isFinite(n) ? n : null;
-}
 
 export function applyUnappliedOrder(orderId: string): {
   applied: boolean;
@@ -56,40 +28,26 @@ export function applyUnappliedOrder(orderId: string): {
     return { applied: false, reason: 'not_found' };
   }
 
-  let payload: StoredWebhookPayload = {};
+  let payload: unknown = {};
   try {
-    payload = JSON.parse(row.payloadJson) as StoredWebhookPayload;
+    payload = JSON.parse(row.payloadJson);
   } catch {
     return { applied: false, reason: 'invalid_payload' };
   }
 
-  const custom = payload.meta?.custom_data;
-  const sub = (typeof custom?.sub === 'string' && custom.sub) || row.sub || '';
-  const packId = (typeof custom?.packId === 'string' && custom.packId) || row.packId || '';
-  const pack = getCreditPack(packId);
-  const credits = pack?.credits ?? row.credits ?? numberFromUnknown(custom?.credits);
-  if (!sub) return { applied: false, reason: 'missing_sub' };
-  if (isCreditAccountDeleted(sub)) return { applied: false, reason: 'deleted_account' };
-  if (!pack || credits == null) return { applied: false, reason: 'unknown_pack' };
+  const snapshot = snapshotFromStoredPayload(payload);
+  if (!snapshot) return { applied: false, reason: 'not_stripe' };
 
-  const attrs = payload.data?.attributes;
-  const payment = orderPaymentCoversDiscountedTotal({
-    subtotal: numberFromUnknown(attrs?.subtotal),
-    total: numberFromUnknown(attrs?.total),
-    discountTotal: numberFromUnknown(attrs?.discount_total),
-  });
-  const amountPaidCents = payment.ok && payment.amountPaidCents != null
-    ? payment.amountPaidCents
-    : 0;
+  const grant = adminGrantFromStripeSnapshot(snapshot);
+  if (!grant.ok) return { applied: false, reason: grant.reason };
 
-  const email = typeof attrs?.user_email === 'string' ? attrs.user_email : undefined;
   const result = recordPurchaseAndGrantCredits({
-    eventId: `order_created:${orderId}`,
+    eventId: `stripe_paid:${orderId}`,
     orderId,
-    sub,
-    credits,
-    amountPaidCents,
-    email,
+    sub: grant.sub,
+    credits: grant.credits,
+    amountPaidCents: grant.amountPaidCents,
+    email: grant.email,
   });
   if (result.applied || hasPaymentOrder(orderId)) {
     clearUnappliedOrder(orderId);
@@ -111,23 +69,25 @@ export interface ReconcileGap {
   createdAt: string | null;
   credited: boolean;
   unapplied: UnappliedOrderRow | null;
-  source: 'lemon_squeezy' | 'unapplied_only';
+  source: 'stripe' | 'unapplied_only';
 }
 
 export async function reconcileRecentPayments(now = Date.now()): Promise<{
   since: string;
-  lemonSqueezyOrders: LemonSqueezyListedOrder[];
+  stripeOrders: StripeListedCheckout[];
   missingCredits: ReconcileGap[];
   unapplied: UnappliedOrderRow[];
-  lemonSqueezyError?: string;
+  stripeError?: string;
 }> {
   const since = new Date(now - PAYMENT_RECONCILE_WINDOW_DAYS * 24 * 60 * 60 * 1000);
-  let lemonSqueezyOrders: LemonSqueezyListedOrder[] = [];
-  let lemonSqueezyError: string | undefined;
-  try {
-    lemonSqueezyOrders = await listLemonSqueezyOrdersSince(since);
-  } catch (error) {
-    lemonSqueezyError = error instanceof Error ? error.message : 'Lemon Squeezy order list failed.';
+  let stripeOrders: StripeListedCheckout[] = [];
+  let stripeError: string | undefined;
+  if (isStripeConfigured()) {
+    try {
+      stripeOrders = await listStripeCheckoutsSince(since);
+    } catch (error) {
+      stripeError = error instanceof Error ? error.message : 'Stripe checkout list failed.';
+    }
   }
   const credited = new Set(listPaymentOrderIds());
   const unapplied = listUnappliedOrders();
@@ -136,7 +96,7 @@ export async function reconcileRecentPayments(now = Date.now()): Promise<{
   const missingCredits: ReconcileGap[] = [];
   const seen = new Set<string>();
 
-  for (const order of lemonSqueezyOrders) {
+  for (const order of stripeOrders) {
     if (order.status !== 'paid') continue;
     if (credited.has(order.id)) continue;
     seen.add(order.id);
@@ -148,7 +108,7 @@ export async function reconcileRecentPayments(now = Date.now()): Promise<{
       createdAt: order.createdAt,
       credited: false,
       unapplied: unappliedById.get(order.id) ?? null,
-      source: 'lemon_squeezy',
+      source: 'stripe',
     });
   }
 
@@ -169,9 +129,9 @@ export async function reconcileRecentPayments(now = Date.now()): Promise<{
 
   return {
     since: since.toISOString(),
-    lemonSqueezyOrders,
+    stripeOrders,
     missingCredits,
     unapplied,
-    lemonSqueezyError,
+    stripeError,
   };
 }

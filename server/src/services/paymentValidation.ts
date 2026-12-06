@@ -1,10 +1,10 @@
 /**
- * Payment checks for Lemon Squeezy orders.
+ * Payment checks for a provider order.
  *
- * Credits are granted from the purchased variant/pack. The charged amount is
- * Lemon's discounted total (subtotal minus discount, or the `total` field),
- * not the catalogue list price — otherwise a valid discount code looks like
- * an underpayment.
+ * Credits are granted from the purchased pack. The charged amount is the
+ * provider's discounted total (subtotal minus discount, or the `total` field),
+ * not a second guess at the catalogue list price — otherwise a valid discount
+ * code, included tax, or local-currency presentment looks like an underpayment.
  */
 export function orderPaymentCoversDiscountedTotal(attrs: {
   subtotal?: number | null;
@@ -27,7 +27,7 @@ export function orderPaymentCoversDiscountedTotal(attrs: {
     return { ok: true, amountPaidCents: 0 };
   }
 
-  // Real underpayment: Lemon charged less than its own discounted subtotal.
+  // Real underpayment: the provider charged less than its own discounted subtotal.
   if (discountedSubtotal != null && charged < discountedSubtotal) {
     return { ok: false, amountPaidCents: charged };
   }

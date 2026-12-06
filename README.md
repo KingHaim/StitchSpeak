@@ -36,18 +36,16 @@ Server hosting needs:
 - `FRONTEND_URL` with every public frontend origin, comma-separated
 - `DATA_DIR` on a persistent volume
 - `ADMIN_EMAILS` with the comma-separated Google accounts allowed to open `/admin`
-- `LEMON_SQUEEZY_API_KEY`, `LEMON_SQUEEZY_STORE_ID`, `LEMON_SQUEEZY_VARIANT_ID`, and `LEMON_SQUEEZY_WEBHOOK_SECRET` when payments are live
+- `STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET` when payments are live
 
 Before switching real users on:
 
 1. Rotate any local API keys that may have been shared outside your machine.
 2. Confirm Google OAuth allows the production frontend origin.
-3. Confirm Lemon Squeezy webhook sends `order_created` to `/api/lemon-squeezy/webhook`.
+3. Confirm the StitchSpeak Stripe webhook sends `checkout.session.completed` and `checkout.session.async_payment_succeeded` to `/api/stripe/webhook`.
 4. Run `npm run check` in the repo root and `npm run build` in `server/`.
 5. Open the deployed frontend and test sign-in, credit balance, checkout cancel/success, one small translation, glossary lookup, chat, history reload, and export.
-6. Confirm the Lemon Squeezy API key, store, variant, and webhook are in **live
-   mode**. Test-mode credentials can create valid-looking checkout URLs but cannot
-   accept production payments.
+6. Confirm `STRIPE_SECRET_KEY` is a live key for the Innovai account and Managed Payments is enabled in the Stripe Dashboard. Test-mode keys can create valid-looking checkout URLs but cannot accept production payments.
 
 ### Production operations
 
@@ -62,16 +60,14 @@ Before switching real users on:
   failures trigger alerts for one hour without taking the API offline.
 - The `CI` GitHub Actions workflow must pass before merging to `main`.
 
-### Lemon Squeezy setup
+### Stripe Managed Payments setup
 
-1. Create one single-payment product named `StitchSpeak Credits`.
-2. Copy the store ID and the product variant ID into `LEMON_SQUEEZY_STORE_ID` and `LEMON_SQUEEZY_VARIANT_ID`.
-3. Create an API key in Lemon Squeezy and set `LEMON_SQUEEZY_API_KEY`.
-4. Create a webhook endpoint for `https://your-api.example.com/api/lemon-squeezy/webhook`.
-5. Subscribe the webhook to `order_created` and `order_refunded`.
-6. Choose a signing secret and set the same value as `LEMON_SQUEEZY_WEBHOOK_SECRET`.
+1. Accept Managed Payments in the Stripe Dashboard for the Innovai account. Stripe is the merchant of record.
+2. Create a restricted key that can write Checkout Sessions and read PaymentIntents and Charges. Set it as `STRIPE_SECRET_KEY`.
+3. Point a StitchSpeak-only webhook at `https://your-api.example.com/api/stripe/webhook` for `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed`, and `charge.refunded`.
+4. Set that endpoint's signing secret as `STRIPE_WEBHOOK_SECRET`.
 
-The server creates checkout links on demand using Lemon Squeezy's Checkouts API. It overrides the product price per credit pack and sends the signed-in user ID as checkout custom data. Credits are granted only when the verified `order_created` webhook arrives.
+The server creates hosted Checkout Sessions with `managed_payments.enabled` and one live price per credit pack. Credits are granted only when a verified webhook reports a paid session for that price.
 
 ## Stack
 

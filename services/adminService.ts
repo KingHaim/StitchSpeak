@@ -91,14 +91,14 @@ export interface AdminPaymentGap {
   createdAt:string|null;
   credited:boolean;
   unapplied:AdminUnappliedOrder|null;
-  source:'lemon_squeezy'|'unapplied_only';
+  source:'stripe'|'unapplied_only';
 }
 export interface AdminPaymentReconcile {
   configured:boolean;
   since:string;
   missingCredits:AdminPaymentGap[];
   unapplied:AdminUnappliedOrder[];
-  lemonSqueezyError?:string;
+  stripeError?:string;
 }
 export const getAdminPaymentReconcile=()=>apiCall<AdminPaymentReconcile>('/admin/payments/reconcile');
 export const applyAdminUnappliedOrder=(orderId:string)=>apiCall<{applied:boolean;reason?:string;balance?:number}>(`/admin/payments/unapplied/${encodeURIComponent(orderId)}/apply`,'POST');

@@ -66,7 +66,7 @@ export const AdminPaymentsSection: React.FC = () => {
           <p className="text-[10px] font-bold uppercase tracking-[.18em] text-[#617067]">Payments</p>
           <h2 className="mt-1 font-headline text-2xl font-semibold">Uncredited orders</h2>
           <p className="mt-1 text-sm text-[#617067]">
-            Last 7 days from Lemon Squeezy, compared with credited and unapplied orders.
+            Last 7 days of paid Stripe checkouts, compared with credited and unapplied orders.
           </p>
         </div>
         <button
@@ -78,9 +78,9 @@ export const AdminPaymentsSection: React.FC = () => {
         </button>
       </div>
       {error && <p role="alert" className="mt-4 rounded-xl bg-red-50 p-3 text-sm font-semibold text-red-800">{error}</p>}
-      {report?.lemonSqueezyError && (
+      {report?.stripeError && (
         <p className="mt-4 rounded-xl bg-amber-50 p-3 text-sm text-amber-900">
-          Lemon Squeezy list failed: {report.lemonSqueezyError}. Showing local unapplied orders only.
+          Stripe list failed: {report.stripeError}. Showing local unapplied orders only.
         </p>
       )}
       {gaps.length === 0 && !loading && (

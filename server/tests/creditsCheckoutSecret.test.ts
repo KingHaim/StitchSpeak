@@ -4,22 +4,24 @@ import path from 'node:path';
 import express from 'express';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
+let setStripePaymentsForTests: typeof import('../src/services/stripeCheckout').setStripePaymentsForTests;
+
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'stitchspeak-checkout-secret-'));
 process.env.DATA_DIR = dataDir;
-process.env.LEMON_SQUEEZY_API_KEY = 'key';
-process.env.LEMON_SQUEEZY_STORE_ID = '1';
-process.env.LEMON_SQUEEZY_VARIANT_ID = '2';
-delete process.env.LEMON_SQUEEZY_WEBHOOK_SECRET;
+process.env.STRIPE_SECRET_KEY = 'rk_test_placeholder';
+delete process.env.STRIPE_WEBHOOK_SECRET;
 
 let server: import('node:http').Server;
 let base: string;
 let cookie: string;
 
 beforeAll(async () => {
-  const [{ default: creditsRouter }, sessions] = await Promise.all([
+  const [{ default: creditsRouter }, sessions, checkout] = await Promise.all([
     import('../src/routes/credits'),
     import('../src/services/sessionStore'),
+    import('../src/services/stripeCheckout'),
   ]);
+  setStripePaymentsForTests = checkout.setStripePaymentsForTests;
   const token = sessions.createSession({
     sub: 'buyer-1',
     email: 'buyer@example.com',
@@ -42,21 +44,25 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  setStripePaymentsForTests(null);
   await new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
   fs.rmSync(dataDir, { recursive: true, force: true });
 });
 
 describe('checkout without a webhook secret', () => {
-  it('refuses to create a checkout and does not call Lemon Squeezy', async () => {
-    const nativeFetch = globalThis.fetch;
-    let lemonCalls = 0;
-    vi.stubGlobal('fetch', (input: string | URL | Request, init?: RequestInit) => {
-      const url = typeof input === 'string' || input instanceof URL ? input.toString() : input.url;
-      if (url.includes('lemonsqueezy.com')) {
-        lemonCalls += 1;
-        return Promise.reject(new Error('Lemon Squeezy should not be called'));
-      }
-      return nativeFetch(input, init);
+  it('refuses to create a checkout and does not call Stripe', async () => {
+    let stripeCalls = 0;
+    setStripePaymentsForTests({
+      createCheckoutSession: async () => {
+        stripeCalls += 1;
+        throw new Error('Stripe should not be called');
+      },
+      listCheckoutSessions: async () => {
+        throw new Error('Stripe should not be called');
+      },
+      retrievePaymentIntent: async () => {
+        throw new Error('Stripe should not be called');
+      },
     });
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     try {
@@ -70,11 +76,10 @@ describe('checkout without a webhook secret', () => {
         body: JSON.stringify({ packId: 'credits_7' }),
       });
       expect(response.status).toBe(503);
-      expect(lemonCalls).toBe(0);
-      expect(errorSpy.mock.calls.some((args) => String(args[0]).includes('LEMON_SQUEEZY_WEBHOOK_SECRET'))).toBe(true);
+      expect(stripeCalls).toBe(0);
+      expect(errorSpy.mock.calls.some((args) => String(args[0]).includes('STRIPE_WEBHOOK_SECRET'))).toBe(true);
     } finally {
       errorSpy.mockRestore();
-      vi.unstubAllGlobals();
     }
   });
 });

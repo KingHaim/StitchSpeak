@@ -26,7 +26,7 @@ import {
   dismissUnappliedOrder,
   reconcileRecentPayments,
 } from '../services/paymentReconcile.js';
-import { isLemonSqueezyConfigured } from '../services/lemonSqueezy.js';
+import { isStripeConfigured } from '../services/stripeCheckout.js';
 import {
   fetchRecordingsForSessions,
   fetchUserActivity,
@@ -241,9 +241,9 @@ function publicUnapplied(row: UnappliedOrderRow) {
 router.get('/payments/reconcile', async (_req, res) => {
   const report = await reconcileRecentPayments();
   res.json({
-    configured: isLemonSqueezyConfigured(),
+    configured: isStripeConfigured(),
     since: report.since,
-    lemonSqueezyError: report.lemonSqueezyError,
+    stripeError: report.stripeError,
     unapplied: report.unapplied.map(publicUnapplied),
     missingCredits: report.missingCredits.map((gap) => ({
       ...gap,

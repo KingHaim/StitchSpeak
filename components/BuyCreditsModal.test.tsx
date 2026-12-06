@@ -31,7 +31,7 @@ describe('BuyCreditsModal currency disclosure', () => {
     });
 
     expect(container.textContent).toContain('€7.00 EUR');
-    expect(container.textContent).toContain('PayPal or your bank will apply its exchange rate');
+    expect(container.textContent).toContain("you'll see the final converted amount before confirming");
     expect(container.textContent).toContain('Continue to checkout — €7.00 EUR');
 
     await act(async () => root.unmount());
@@ -55,7 +55,7 @@ describe('BuyCreditsModal currency disclosure', () => {
     });
 
     expect(container.textContent).toContain(
-      'Payment is processed by Lemon Squeezy, the merchant of record for this purchase.',
+      'Payment is processed by Stripe Managed Payments, the merchant of record for this purchase.',
     );
     expect(container.textContent).toContain('StitchSpeak does not store your card details.');
 

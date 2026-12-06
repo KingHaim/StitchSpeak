@@ -2,40 +2,39 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import express from 'express';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import type Stripe from 'stripe';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+
+let setStripePaymentsForTests: typeof import('../src/services/stripeCheckout').setStripePaymentsForTests;
 
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'stitchspeak-billing-receipts-test-'));
 process.env.DATA_DIR = dataDir;
-process.env.LEMON_SQUEEZY_API_KEY = 'test-api-key';
-process.env.LEMON_SQUEEZY_STORE_ID = '123';
-process.env.LEMON_SQUEEZY_VARIANT_ID = '456';
 
-const nativeFetch = globalThis.fetch;
-const signedReceiptUrl =
-  'https://app.lemonsqueezy.com/my-orders/signed-order?signature=test-signature';
-
+const receiptUrl = 'https://pay.stripe.com/receipts/acct_test/rcpt_test';
 let server: import('node:http').Server;
 let base: string;
 let ownerSession: string;
 let remoteOrderRequests = 0;
 
 beforeAll(async () => {
-  const [{ default: creditsRouter }, creditStore, sessions] = await Promise.all([
+  const [{ default: creditsRouter }, creditStore, sessions, checkout] = await Promise.all([
     import('../src/routes/credits'),
     import('../src/services/creditStore'),
     import('../src/services/sessionStore'),
+    import('../src/services/stripeCheckout'),
   ]);
+  setStripePaymentsForTests = checkout.setStripePaymentsForTests;
 
   creditStore.recordPurchaseAndGrantCredits({
     eventId: 'billing:owner',
-    orderId: 'receipt-owned',
+    orderId: 'pi_receipt_owned',
     sub: 'billing-owner',
     credits: 20,
     amountPaidCents: 2_000,
   });
   creditStore.recordPurchaseAndGrantCredits({
     eventId: 'billing:other',
-    orderId: 'receipt-other',
+    orderId: 'pi_receipt_other',
     sub: 'billing-other',
     credits: 7,
     amountPaidCents: 700,
@@ -61,26 +60,25 @@ beforeAll(async () => {
 
 beforeEach(() => {
   remoteOrderRequests = 0;
-  vi.stubGlobal('fetch', (input: string | URL | Request, init?: RequestInit) => {
-    const url =
-      typeof input === 'string' || input instanceof URL ? input.toString() : input.url;
-    if (url === 'https://api.lemonsqueezy.com/v1/orders/receipt-owned') {
+  setStripePaymentsForTests({
+    createCheckoutSession: async () => {
+      throw new Error('checkout should not run');
+    },
+    listCheckoutSessions: async () => {
+      throw new Error('list should not run');
+    },
+    retrievePaymentIntent: async (id) => {
       remoteOrderRequests += 1;
-      return Promise.resolve(
-        new Response(
-          JSON.stringify({
-            data: { attributes: { urls: { receipt: signedReceiptUrl } } },
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } },
-        ),
-      );
-    }
-    return nativeFetch(input, init);
+      return {
+        id,
+        latest_charge: { receipt_url: receiptUrl },
+      } as Stripe.PaymentIntent;
+    },
   });
 });
 
 afterAll(async () => {
-  vi.unstubAllGlobals();
+  setStripePaymentsForTests(null);
   await new Promise<void>((resolve, reject) =>
     server.close((err) => (err ? reject(err) : resolve())),
   );
@@ -99,16 +97,16 @@ describe('billing receipts', () => {
     };
     expect(body.orders).toEqual([
       expect.objectContaining({
-        orderId: 'receipt-owned',
+        orderId: 'pi_receipt_owned',
         creditsGranted: 20,
         amountPaidCents: 2_000,
       }),
     ]);
   });
 
-  it('redirects an owned purchase to its signed Lemon Squeezy receipt', async () => {
+  it('redirects an owned purchase to its Stripe receipt', async () => {
     const response = await fetch(
-      `${base}/api/credits/orders/receipt-owned/receipt`,
+      `${base}/api/credits/orders/pi_receipt_owned/receipt`,
       {
         headers: { Cookie: `ss_session=${ownerSession}` },
         redirect: 'manual',
@@ -116,13 +114,13 @@ describe('billing receipts', () => {
     );
 
     expect(response.status).toBe(302);
-    expect(response.headers.get('location')).toBe(signedReceiptUrl);
+    expect(response.headers.get('location')).toBe(receiptUrl);
     expect(remoteOrderRequests).toBe(1);
   });
 
   it('does not request or reveal another user’s receipt', async () => {
     const response = await fetch(
-      `${base}/api/credits/orders/receipt-other/receipt`,
+      `${base}/api/credits/orders/pi_receipt_other/receipt`,
       {
         headers: { Cookie: `ss_session=${ownerSession}` },
         redirect: 'manual',

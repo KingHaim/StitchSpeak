@@ -2,8 +2,8 @@ export interface ProductionChecks {
   gemini: boolean;
   openai: boolean;
   googleOAuth: boolean;
-  lemonSqueezy: boolean;
-  lemonSqueezyWebhook: boolean;
+  stripe: boolean;
+  stripeWebhook: boolean;
   credits: boolean;
   patterns: boolean;
   authSession: boolean;

@@ -6,6 +6,7 @@ describe('rolling request metrics', () => {
     expect(requestGroup('/api/translate')).toBe('translation');
     expect(requestGroup('/api/auth/login')).toBe('auth');
     expect(requestGroup('/api/credits/checkout')).toBe('payments');
+    expect(requestGroup('/api/stripe/webhook')).toBe('payments');
     expect(requestGroup('/api/patterns/private-pattern-id')).toBe('api');
   });
 

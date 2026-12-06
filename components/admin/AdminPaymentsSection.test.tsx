@@ -52,7 +52,7 @@ describe('AdminPaymentsSection', () => {
           createdAt: Date.now(),
           updatedAt: Date.now(),
         },
-        source: 'lemon_squeezy',
+        source: 'stripe',
       }],
       unapplied: [],
     });
