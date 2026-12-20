@@ -120,7 +120,7 @@ export interface VerifyResidualNumberWarningsOptions {
   /** Step 1 implementation (Gemini flash verifier, injected by gemini.ts). */
   geminiVerify: SegmentVerifyFn;
   /**
-   * Step 2 escalation. Defaults to the real OpenAI pass (gpt-6-astra
+   * Step 2 escalation. Defaults to the real OpenAI pass (gpt-6.3-astra
    * preferred, gpt-5.6-sol fallback) when OPENAI_API_KEY is configured, and
    * is skipped entirely otherwise.
    */
@@ -141,16 +141,16 @@ interface ModelRates {
 }
 
 // Internal cost-estimate rates for the budget cap — the same deliberately
-// conservative overestimates the recovery ladder uses (flash at Gemini Pro
-// translation rates, OpenAI at gpt-5.6-sol tech-edit rates), so the 25% cap
-// can only trip early, never late.
+// conservative overestimates the recovery ladder uses (flash and OpenAI at
+// GPT-6.3 Astra translation rates), so the 25% cap can only trip early,
+// never late.
 const GEMINI_FLASH_VERIFY_RATES: ModelRates = {
   inputCostPer1MTokens: PRICING.translation.inputCostPer1MTokens,
   outputCostPer1MTokens: PRICING.translation.outputCostPer1MTokens,
 };
 const OPENAI_VERIFY_RATES: ModelRates = {
-  inputCostPer1MTokens: PRICING.techEdit.inputCostPer1MTokens,
-  outputCostPer1MTokens: PRICING.techEdit.outputCostPer1MTokens,
+  inputCostPer1MTokens: PRICING.translation.inputCostPer1MTokens,
+  outputCostPer1MTokens: PRICING.translation.outputCostPer1MTokens,
 };
 
 function usageCredits(usage: RecoveryUsage, rates: ModelRates): number {
@@ -451,7 +451,7 @@ async function callOpenAISegmentVerify(
 
 /**
  * The escalation verifier: one OpenAI pass over the segments the flash
- * verifier left flagged. Prefers gpt-6-astra; the first "model unavailable"
+ * verifier left flagged. Prefers gpt-6.3-astra; the first "model unavailable"
  * response permanently falls this process back to gpt-5.6-sol — the same
  * model policy as the recovery ladder.
  */

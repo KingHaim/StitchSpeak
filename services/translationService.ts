@@ -181,7 +181,7 @@ export const translatePattern = async (
 export interface TranslatePatternStreamCallbacks {
   /**
    * Called for every text delta received from the server. The accumulated
-   * string is the live, raw HTML coming from Gemini. Image markers like
+   * string is the live, raw HTML coming from the translation model. Image markers like
    * `[IMG_5]` will be visible until the final result arrives.
    */
   onDelta?: (delta: string, accumulated: string) => void;

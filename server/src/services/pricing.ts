@@ -9,11 +9,10 @@ import { detectSourceKind } from './documentExtract.js';
  */
 export const PRICING = {
   translation: {
-    // Gemini 3.1 Pro Preview standard pricing (<=200k-token prompts),
-    // refreshed June 2026. Keep this conservative because output pricing also
-    // includes thinking tokens.
-    inputCostPer1MTokens: 2.0,
-    outputCostPer1MTokens: 12.0,
+    // GPT-6.3 Astra standard pricing, refreshed December 2026. Keep this
+    // conservative because output pricing also includes reasoning tokens.
+    inputCostPer1MTokens: 8.0,
+    outputCostPer1MTokens: 40.0,
     fixedMargin: 6.0,
     includedPages: 10,
     pageSurcharge: 1.0,

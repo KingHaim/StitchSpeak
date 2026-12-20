@@ -4,7 +4,7 @@ import {
   estimateChatCost,
   estimateTranslationCost,
 } from './pricingService';
-import { CREDIT_PACKAGES } from '../constants';
+import { CREDIT_PACKAGES, PRICING } from '../constants';
 import type { PdfMetrics } from '../types';
 
 const metrics = (overrides: Partial<PdfMetrics> = {}): PdfMetrics => ({
@@ -17,6 +17,11 @@ const metrics = (overrides: Partial<PdfMetrics> = {}): PdfMetrics => ({
 });
 
 describe('pricingService', () => {
+  it('prices translation from GPT-6.3 Astra token rates', () => {
+    expect(PRICING.translation.inputCostPer1MTokens).toBe(8);
+    expect(PRICING.translation.outputCostPer1MTokens).toBe(40);
+  });
+
   it('rounds translation estimates to the app credit increment', () => {
     const estimate = estimateTranslationCost(metrics());
 

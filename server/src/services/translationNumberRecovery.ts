@@ -16,14 +16,14 @@ import {
  * preserve-from-source restore from translationNumberAudit.ts could not fix a
  * drifted segment):
  *
- *   1. Gemini translate + deterministic preserve-from-source restore (#18) —
+ *   1. GPT-6.3 Astra translate + deterministic preserve-from-source restore (#18) —
  *      upstream of this module, zero model cost.
  *   2. Gemini flash (gemini-3.5-flash) SEGMENT-ONLY retry with the source
  *      number/unit tokens from data-o supplied as a locked skeleton. The
  *      implementation is injected from gemini.ts; only the failing segments
  *      are re-billed, never the full document.
  *   3. One OpenAI prose-only pass over the still-failing segments with the
- *      same locked skeleton. Prefers the `gpt-6-astra` API id and falls back
+ *      same locked skeleton. Prefers the `gpt-6.3-astra` API id and falls back
  *      to `gpt-5.6-sol` (the tech-edit model already keyed) when the account
  *      cannot call it. No other model ids are ever used.
  *   4. Exhausted (or the recovery budget would be exceeded) → return the best
@@ -47,7 +47,7 @@ import {
 export const DEFAULT_RECOVERY_BUDGET_CREDITS: number = PRICING.translation.fixedMargin;
 
 /** Preferred OpenAI API id for the prose-only recovery pass. */
-export const OPENAI_RECOVERY_MODEL_PREFERRED = 'gpt-6-astra';
+export const OPENAI_RECOVERY_MODEL_PREFERRED = 'gpt-6.3-astra';
 /** Fallback: the tech-edit model this key is already known to call. */
 export const OPENAI_RECOVERY_MODEL_FALLBACK: string = TECH_EDIT_MODEL;
 
@@ -115,17 +115,17 @@ interface ModelRates {
   outputCostPer1MTokens: number;
 }
 
-// Internal cost-estimate rates for the budget cap. Flash retries are estimated
-// at Gemini Pro translation rates and both OpenAI ids at gpt-5.6-sol tech-edit
-// rates — deliberately conservative overestimates so the "recovery spend ≤
-// credits charged" cap can only trip early, never late.
+// Internal cost-estimate rates for the budget cap. Flash retries and both
+// OpenAI ids are estimated at GPT-6.3 Astra translation rates — deliberately
+// conservative overestimates so the "recovery spend ≤ credits charged" cap
+// can only trip early, never late.
 const GEMINI_FLASH_RETRY_RATES: ModelRates = {
   inputCostPer1MTokens: PRICING.translation.inputCostPer1MTokens,
   outputCostPer1MTokens: PRICING.translation.outputCostPer1MTokens,
 };
 const OPENAI_RETRY_RATES: ModelRates = {
-  inputCostPer1MTokens: PRICING.techEdit.inputCostPer1MTokens,
-  outputCostPer1MTokens: PRICING.techEdit.outputCostPer1MTokens,
+  inputCostPer1MTokens: PRICING.translation.inputCostPer1MTokens,
+  outputCostPer1MTokens: PRICING.translation.outputCostPer1MTokens,
 };
 
 function usageCredits(usage: RecoveryUsage, rates: ModelRates): number {
@@ -337,7 +337,7 @@ export function resetOpenAIRecoveryModelForTests(): void {
 
 /**
  * True when an OpenAI error means "this key cannot call this model id" — the
- * signal to fall back from gpt-6-astra to gpt-5.6-sol.
+ * signal to fall back from gpt-6.3-astra to gpt-5.6-sol.
  */
 export function isOpenAIModelUnavailableError(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false;
@@ -391,7 +391,7 @@ async function callOpenAISegmentRetry(
 
 /**
  * Step 3 of the ladder: one OpenAI prose-only pass over the failing segments.
- * Prefers gpt-6-astra; the first "model unavailable" response permanently
+ * Prefers gpt-6.3-astra; the first "model unavailable" response permanently
  * falls this process back to gpt-5.6-sol (already used for tech editing).
  */
 export const openAISegmentNumberRetry: SegmentRetryFn = async (ctx) => {

@@ -15,7 +15,7 @@ StitchSpeak translates knitting pattern PDFs using localized terminology and inc
 2. Set environment variables: `GEMINI_API_KEY`, `OPENAI_API_KEY`, and `GOOGLE_CLIENT_ID` (same value as `VITE_GOOGLE_CLIENT_ID`).
 3. `npm run dev`
 
-All assisted features run through the Express server. Translation, chat, glossary lookup, and grading use Gemini; tech editing uses OpenAI. No API keys are exposed to the browser.
+All assisted features run through the Express server. Translation uses OpenAI GPT-6.3 Astra; chat, glossary lookup, and grading use Gemini; tech editing uses OpenAI. No API keys are exposed to the browser.
 
 ## Launch checklist
 

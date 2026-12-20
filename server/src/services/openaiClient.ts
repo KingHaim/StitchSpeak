@@ -2,7 +2,7 @@ import OpenAI from 'openai';
 
 let openAIClient: OpenAI | null = null;
 
-/** Server-only OpenAI client used by tech editing. */
+/** Server-only OpenAI client used by translation and tech editing. */
 export function getOpenAIClient(): OpenAI {
   if (!openAIClient) {
     const apiKey = process.env.OPENAI_API_KEY;
