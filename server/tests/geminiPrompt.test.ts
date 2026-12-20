@@ -70,6 +70,21 @@ describe('Gemini translation prompts', () => {
     expect(source).not.toMatch(/Zebra Bolding/i);
   });
 
+  it('tells PDF translation to keep the uploaded pattern format', () => {
+    const prompt = createSystemInstruction('Spanish');
+    expect(prompt).toContain('SOURCE FORMAT');
+    expect(prompt).toContain("Keep the uploaded pattern's format");
+    expect(prompt).toContain('font-family: Georgia, serif');
+    expect(prompt).toContain('Preserve the source table styling');
+    expect(prompt).not.toMatch(/Arial and black/i);
+  });
+
+  it('tells document translation to keep the uploaded pattern format', () => {
+    const prompt = createDocumentSystemInstruction('Spanish');
+    expect(prompt).toContain("Keep the uploaded document's format");
+    expect(prompt).toContain('Preserve the source table styling');
+  });
+
   it('requires PDF chart legends as translated 2-column tables over ROW groups', () => {
     const prompt = createSystemInstruction('Spanish');
 

@@ -10,7 +10,7 @@ describe('sanitizePatternHtml', () => {
         <script>alert('x')</script>
         <img src="x" onerror="alert('x')" />
         <a href="javascript:alert('x')" onclick="alert('x')">bad link</a>
-        <p style="background-image: url(javascript:alert('x')); color: #333;">Text</p>
+        <p style="background-image: url(javascript:alert('x')); color: #333; font-family: Georgia, serif;">Text</p>
       </div>
     `);
 
@@ -19,7 +19,8 @@ describe('sanitizePatternHtml', () => {
     expect(html).not.toContain('onclick');
     expect(html).not.toContain('javascript:');
     expect(html).not.toContain('background-image');
-    expect(html).not.toContain('color: #333');
+    expect(html).toContain('color: #333');
+    expect(html).toContain('font-family: Georgia, serif');
   });
 
   it('preserves pattern structure, alignment data, images, and safe table styles', () => {
@@ -37,7 +38,7 @@ describe('sanitizePatternHtml', () => {
 
     expect(html).toContain('data-seg="1"');
     expect(html).toContain('data-o="Cast on"');
-    expect(html).not.toContain('font-family: Georgia, serif');
+    expect(html).toContain('font-family: Georgia, serif');
     expect(html).toContain('font-size: 1.6em');
     expect(html).toContain('border-collapse: collapse');
     expect(html).toContain('padding: 0.4em');

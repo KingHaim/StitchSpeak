@@ -91,7 +91,7 @@ export const ENGLISH_WEBSITE_COPY = {
       {
         kicker: 'Ready for your publishing flow',
         title: 'Export, refine, and release.',
-        body: 'Download PDF, Word, HTML, or plain text, then place the reviewed translation into your own pattern layout.',
+        body: 'Download the translation in the same format as the uploaded pattern, or choose PDF, Word, HTML, or plain text.',
         status: 'Ready to export',
       },
     ],
@@ -177,7 +177,7 @@ export const ENGLISH_WEBSITE_COPY = {
       {
         topic: 'Files',
         question: 'Which files can I upload—and what can I download?',
-        answer: 'Upload PDF, DOCX, TXT, or RTF files. When the translation is ready, export it as PDF, Word (.docx), HTML, or plain text so you can proofread it or move it into your publishing workflow.',
+        answer: 'Upload PDF, DOCX, TXT, or RTF files. When the translation is ready, download it in the same format as the uploaded pattern, or export PDF, Word (.docx), HTML, or plain text.',
       },
       {
         topic: 'Languages',
@@ -192,7 +192,7 @@ export const ENGLISH_WEBSITE_COPY = {
       {
         topic: 'Layout',
         question: 'Will the translated file look exactly like my original?',
-        answer: 'Not pixel for pixel. StitchSpeak preserves readable structure and reconstructs headings, tables, images, and chart information where possible, but translated text changes line lengths and complex layouts may need adjustment. Use the Word or HTML export when you want more control before publication.',
+        answer: 'StitchSpeak keeps the uploaded pattern’s format: the same file type, heading hierarchy, fonts, tables, images, and chart information. Translated lines can run longer or shorter than the original, so a designed page may still need a small spacing adjustment before publication.',
       },
       {
         topic: 'Credits',
@@ -202,7 +202,7 @@ export const ENGLISH_WEBSITE_COPY = {
       {
         topic: 'Workflow',
         question: 'What can I do after the translation is ready?',
-        answer: 'Review the result alongside the source, reopen it later from My Patterns, export it in four formats, or use pattern chat to ask about an abbreviation, a confusing row, sizing notes, or another part of the translated pattern.',
+        answer: 'Review the result alongside the source, reopen it later from My Patterns, download it in the original format, or use pattern chat to ask about an abbreviation, a confusing row, sizing notes, or another part of the translated pattern.',
       },
       {
         topic: 'Privacy',
@@ -334,7 +334,7 @@ export const SPANISH_WEBSITE_COPY: WebsiteCopy = {
       {
         kicker: 'Preparado para tu proceso editorial',
         title: 'Exporta, ajusta y publica.',
-        body: 'Descarga el resultado en PDF, Word, HTML o texto plano y coloca la traducción revisada en la maquetación de tu patrón.',
+        body: 'Descarga la traducción en el mismo formato que el patrón subido, o elige PDF, Word, HTML o texto plano.',
         status: 'Listo para exportar',
       },
     ],
@@ -420,7 +420,7 @@ export const SPANISH_WEBSITE_COPY: WebsiteCopy = {
       {
         topic: 'Archivos',
         question: '¿Qué archivos puedo subir y cuáles puedo descargar?',
-        answer: 'Puedes subir archivos PDF, DOCX, TXT o RTF. Cuando la traducción esté lista, expórtala en PDF, Word (.docx), HTML o texto plano para poder revisarla o incorporarla a tu proceso de publicación.',
+        answer: 'Puedes subir archivos PDF, DOCX, TXT o RTF. Cuando la traducción esté lista, descárgala en el mismo formato que el patrón subido, o expórtala en PDF, Word (.docx), HTML o texto plano.',
       },
       {
         topic: 'Idiomas',
@@ -435,7 +435,7 @@ export const SPANISH_WEBSITE_COPY: WebsiteCopy = {
       {
         topic: 'Diseño y maquetación',
         question: '¿El archivo traducido tendrá exactamente el mismo aspecto que el original?',
-        answer: 'No píxel por píxel. StitchSpeak conserva una estructura legible y reconstruye encabezados, tablas, imágenes e información de gráficos siempre que es posible, pero la longitud de las líneas cambia al traducir y los diseños complejos pueden requerir ajustes. Utiliza la exportación a Word o HTML si quieres tener un mayor control antes de publicar.',
+        answer: 'StitchSpeak conserva el formato del patrón subido: el mismo tipo de archivo, la jerarquía de encabezados, las fuentes, las tablas, las imágenes y la información de los gráficos. Las líneas traducidas pueden ser más largas o más cortas que las originales, así que una página diseñada puede necesitar un pequeño ajuste de espaciado antes de publicar.',
       },
       {
         topic: 'Créditos',
@@ -445,7 +445,7 @@ export const SPANISH_WEBSITE_COPY: WebsiteCopy = {
       {
         topic: 'Flujo de trabajo',
         question: '¿Qué puedo hacer una vez que la traducción esté lista?',
-        answer: 'Puedes revisar el resultado junto al archivo original, volver a abrirlo más tarde desde Mis patrones, exportarlo en cuatro formatos o usar el chat del patrón para consultar dudas sobre una abreviatura, una vuelta confusa, notas sobre las tallas o cualquier otra parte del patrón traducido.',
+        answer: 'Puedes revisar el resultado junto al archivo original, volver a abrirlo más tarde desde Mis patrones, descargarlo en el formato original o usar el chat del patrón para consultar dudas sobre una abreviatura, una vuelta confusa, notas sobre las tallas o cualquier otra parte del patrón traducido.',
       },
       {
         topic: 'Privacidad',

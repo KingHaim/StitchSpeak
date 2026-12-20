@@ -1311,8 +1311,8 @@ ${createTitleTranslationRules(3, language)}
 - Use real semantic headings: <h1> for the pattern title, <h2> for major sections (Materials, Gauge, Abbreviations, Pattern, Finishing, etc.), <h3> for sub-sections, and <h4> for sub-sub-sections.
 - THERE MUST BE EXACTLY ONE <h1> IN THE ENTIRE DOCUMENT: the cover/pattern title. Every major section heading (e.g. Sizes, Materials, Gauge, Glossary, Body, Neck, Finishing, Charts) MUST be <h2> — never <h1> — even if it appears large in the source. Do not promote section headings to <h1> just because their font is big.
 - Use <strong> ONLY where the source uses bold for inline emphasis or size markers, and for true inline emphasis in translated text. NEVER use <strong> as a section header.
-- For tables, use <table> with styles: "width: 100%; border-collapse: collapse; margin: 10px 0; border: 1px solid #ccc;".
-- For table cells, use padding and center-alignment where appropriate.
+- Preserve the source table styling. If the source table has no visible styling, use <table style="width: 100%; border-collapse: collapse; margin: 10px 0; border: 1px solid #ccc;"> with padded cells.
+- For table cells, keep the source alignment. Use padding and center-alignment only when the source does.
 - DO NOT use markdown code blocks (\`\`\`html).
 - Never emit literal Markdown emphasis or heading syntax such as **, __, backticks, or # headings. Use native <strong>/<em> only for the equivalent source text range.
 
@@ -1332,15 +1332,18 @@ ${createTitleTranslationRules(3, language)}
 - Do NOT invent IDs that are not in the catalog. The server will inject the actual images for every valid marker.
 - If no IMAGE CATALOG is provided, ignore this section.
 
-### 7. HEADING STYLING (STANDARD TEXT STYLE):
-- A TYPOGRAPHY HINTS list may be provided.
-- Pattern text must use the app standard typography: Arial and black. Do NOT emit inline font-family or color styles for any text.
-- For each hint, when you emit the equivalent translated heading text, use the suggested tag (h1/h2/h3/h4) and, when useful, add only the suggested size in this exact pattern: style="font-size: <ratio>em;"
-- Use the exact tag given in each hint. Never emit an inline font-size larger than 2em for any heading.
-- Use the same tag and ratio for translated text whose role or position matches the source heading even if the wording changes during translation.
-- Preserve obvious decorative styling from the source heading when it is visually clear, especially centered cover titles, underlines, and title placement directly beneath a small top banner/logo image.
-- If no hint matches a section, still choose the correct semantic heading tag from the rules above, but omit the inline style.
-- If a BODY font hint is provided, ignore its font family and color; use it only as a guide for structure, spacing, or relative sizing.
+### 7. SOURCE FORMAT (CRITICAL):
+- Keep the uploaded pattern's format. The translation must look like the same document with the words translated, not a restyled generic template.
+- Preserve source fonts, relative sizes, colors, alignment, spacing, columns, table styling, list markers, and image placement.
+- A TYPOGRAPHY HINTS list may be provided. For each hint, emit the suggested tag (h1/h2/h3/h4) and copy the source font-family plus a font-size close to the hinted ratio, for example style="font-family: Georgia, serif; font-size: 1.6em;".
+- Use the exact tag given in each hint. Never emit an inline font-size larger than 2.4em for any heading.
+- Use the same tag, font, and ratio for translated text whose role or position matches the source heading even if the wording changes during translation.
+- If a BODY font hint is provided, apply that font-family to the wrapping <div> and to body paragraphs.
+- Preserve obvious decorative styling from the source when it is visually clear, especially centered cover titles, underlines, colored headings, and title placement directly beneath a small top banner/logo image.
+- Keep source table borders, cell alignment, header shading, and column structure. Do not restyle tables into a generic app theme.
+- If the source uses columns or side-by-side blocks, keep that arrangement with a simple flex or table layout.
+- Translated text may wrap onto extra lines. Keep the same blocks, order, and visual hierarchy even when line lengths change.
+- If no hint matches a section, still choose the correct semantic heading tag from the rules above.
 - If INLINE EMPHASIS hints are provided, translate the listed context but wrap the translated equivalent of every listed BOLD fragment in <strong>. These hints describe source formatting and are mandatory.
 
 ### 8. BILINGUAL ALIGNMENT (CRITICAL):
@@ -2218,7 +2221,7 @@ async function translatePdf(
     : '';
   const translationMemoryInstruction = createTranslationMemoryInstruction(options.translationMemory);
   const typographyInstruction = typographyCatalog
-    ? `The following typography hints were extracted from this PDF. Preserve their heading hierarchy, font family, and relative scale in your translated HTML.\n${typographyCatalog}`
+    ? `The following typography hints were extracted from this PDF. Keep the uploaded pattern's format: preserve heading hierarchy, source font family, colors, alignment, and relative scale in the translated HTML.\n${typographyCatalog}`
     : '';
 
   // Streaming so the response headers arrive almost immediately. Otherwise large patterns
@@ -2343,7 +2346,8 @@ ${createTitleTranslationRules(4, language)}
 - Use real semantic headings: <h1> for the pattern title, <h2> for major sections (Materials, Gauge, Abbreviations, Pattern, Finishing, etc.), <h3> for sub-sections, <h4> for sub-sub-sections.
 - THERE MUST BE EXACTLY ONE <h1> (the pattern title). Never promote ordinary section headings to <h1>; major sections are always <h2>.
 - Use <strong> ONLY where the source uses bold for inline emphasis or size markers, and for true inline emphasis in translated text — never as a section header.
-- For tables, use <table style="width: 100%; border-collapse: collapse; margin: 1em 0; border: 1px solid #ccc;"> with padded cells.
+- Keep the uploaded document's format. Preserve source fonts, sizes, colors, alignment, spacing, and list markers. The translation must look like the same document with the words translated.
+- Preserve the source table styling. If the source table has no visible styling, use <table style="width: 100%; border-collapse: collapse; margin: 1em 0; border: 1px solid #ccc;"> with padded cells.
 
 ### 7. BILINGUAL ALIGNMENT (CRITICAL):
 - On EVERY block-level text element you output — specifically <h1>, <h2>, <h3>, <h4>, <p>, and <li> — add TWO attributes:
@@ -2408,7 +2412,7 @@ async function translateDocumentHtml(
 
   const { html: rawHtml, usage } = await streamOpenAITranslation({
     systemInstruction,
-    userText: `${sourcePromptClause} and faithfully reconstruct the following knitting pattern into ${language}. The pattern is provided as HTML extracted from a word-processor document. Translate every title and subtitle descriptor into ${language}; preserve only genuine proper names or brand names. Preserve all structure and TABLES, keep every [IMG_n] marker exactly in place, preserve the source pattern's exact multi-size formatting including each size list's parentheses, commas, spacing, and bold/plain size markers, localize every technical term, and remove all source-language text. Every data-source-id is immutable: translate only inside its existing element and never create, delete, merge, split, reorder, or retag source elements. Preserve empty paragraphs, <br> tags, page-break styles, list nesting, and table-cell boundaries exactly. Return raw HTML.\n\n${translationMemoryInstruction ? `${translationMemoryInstruction}\n\n` : ''}--- SOURCE PATTERN (HTML) ---\n${annotatedSource}\n--- END SOURCE PATTERN ---`,
+    userText: `${sourcePromptClause} and faithfully reconstruct the following knitting pattern into ${language}. The pattern is provided as HTML extracted from a word-processor document. Translate every title and subtitle descriptor into ${language}; preserve only genuine proper names or brand names. Keep the uploaded document's format: preserve all structure, TABLES, inline styles, fonts, colors, alignment, spacing, and list markers. Keep every [IMG_n] marker exactly in place, preserve the source pattern's exact multi-size formatting including each size list's parentheses, commas, spacing, and bold/plain size markers, localize every technical term, and remove all source-language text. Every data-source-id is immutable: translate only inside its existing element and never create, delete, merge, split, reorder, or retag source elements. Preserve empty paragraphs, <br> tags, page-break styles, list nesting, and table-cell boundaries exactly. Return raw HTML.\n\n${translationMemoryInstruction ? `${translationMemoryInstruction}\n\n` : ''}--- SOURCE PATTERN (HTML) ---\n${annotatedSource}\n--- END SOURCE PATTERN ---`,
     signal,
     onDelta: options.onDelta,
   });

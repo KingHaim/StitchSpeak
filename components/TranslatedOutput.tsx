@@ -9,6 +9,8 @@ import {
   exportPatternDoc,
   exportPatternHtml,
   exportPatternText,
+  preferredDownloadFormat,
+  sortDownloadFormats,
 } from '../services/pdfExport';
 import {
   analyticsErrorCode,
@@ -58,6 +60,8 @@ export const TranslatedOutput: React.FC<TranslatedOutputProps> = ({
   const [isDownloadMenuOpen, setIsDownloadMenuOpen] = useState(false);
   const [currentLoadingMessage, setCurrentLoadingMessage] = useState(loadingMessages[0]);
   const downloadMenuRef = useRef<HTMLDivElement>(null);
+  const orderedDownloadOptions = sortDownloadFormats(downloadOptions, sourceFileName);
+  const matchingFormat = preferredDownloadFormat(sourceFileName);
 
   useEffect(() => {
     if (text) {
@@ -284,7 +288,7 @@ export const TranslatedOutput: React.FC<TranslatedOutputProps> = ({
               <p className="px-3 pt-2 pb-1 text-[11px] font-semibold uppercase tracking-wider text-brand-400">
                 Download as
               </p>
-              {downloadOptions.map((option) => (
+              {orderedDownloadOptions.map((option) => (
                 <button
                   key={option.id}
                   type="button"
@@ -292,7 +296,10 @@ export const TranslatedOutput: React.FC<TranslatedOutputProps> = ({
                   onClick={() => handleDownload(option.id)}
                   className="w-full text-left px-3 py-2 hover:bg-brand-50 transition-colors flex flex-col gap-0.5"
                 >
-                  <span className="text-sm font-medium text-brand-800">{option.label}</span>
+                  <span className="text-sm font-medium text-brand-800">
+                    {option.label}
+                    {option.id === matchingFormat ? ' · same as original' : ''}
+                  </span>
                   <span className="text-xs text-brand-400">{option.description}</span>
                 </button>
               ))}

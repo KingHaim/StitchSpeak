@@ -65,11 +65,20 @@ const ALLOWED_STYLE_PROPERTIES = new Set([
   'border-left',
   'border-right',
   'border-top',
+  'align-items',
+  'color',
   'display',
+  'flex',
+  'flex-direction',
+  'flex-wrap',
+  'font-family',
   'font-size',
   'font-style',
   'font-weight',
+  'gap',
   'height',
+  'justify-content',
+  'letter-spacing',
   'line-height',
   'margin',
   'margin-bottom',
@@ -93,10 +102,12 @@ function stripCodeFences(html: string): string {
   return html.replace(/^```html\n?/, '').replace(/\n?```$/, '');
 }
 
-function sanitizeStyleValue(value: string): string | null {
+function sanitizeStyleValue(property: string, value: string): string | null {
   const trimmed = value.trim();
   if (!trimmed || trimmed.length > 160) return null;
   if (/url\s*\(|expression\s*\(|@import|javascript:/i.test(trimmed)) return null;
+  if (property === 'font-family' && !/^[\w\s"',.-]+$/.test(trimmed)) return null;
+  if (property === 'color' && !/^(#[0-9a-f]{3,8}|rgba?\([\d\s.,%]+\)|[a-z]+)$/i.test(trimmed)) return null;
   return trimmed;
 }
 
@@ -108,7 +119,7 @@ function sanitizeInlineStyle(style: string): string {
       if (separator === -1) return '';
       const property = declaration.slice(0, separator).trim().toLowerCase();
       if (!ALLOWED_STYLE_PROPERTIES.has(property)) return '';
-      const value = sanitizeStyleValue(declaration.slice(separator + 1));
+      const value = sanitizeStyleValue(property, declaration.slice(separator + 1));
       return value ? `${property}: ${value}` : '';
     })
     .filter(Boolean)

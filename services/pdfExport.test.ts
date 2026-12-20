@@ -15,6 +15,8 @@ import {
   getExportBaseFileName,
   getExportLanguageCode,
   getDocxImageSize,
+  preferredDownloadFormat,
+  sortDownloadFormats,
 } from './pdfExport';
 import { setNotoSansAssetLoaderForTests, type NotoSansAssets } from './pdfFonts';
 
@@ -49,6 +51,29 @@ async function extractPdfTextLayer(bytes: Uint8Array): Promise<string> {
 }
 
 describe('Pattern file export', () => {
+  it('prefers the uploaded file type when ordering download formats', () => {
+    expect(preferredDownloadFormat('Lazos Sweater.pdf')).toBe('pdf');
+    expect(preferredDownloadFormat('notes.docx')).toBe('doc');
+    expect(preferredDownloadFormat('draft.rtf')).toBe('doc');
+    expect(preferredDownloadFormat('plain.txt')).toBe('txt');
+    expect(sortDownloadFormats(
+      [{ id: 'pdf' as const }, { id: 'doc' as const }, { id: 'html' as const }, { id: 'txt' as const }],
+      'notes.docx',
+    ).map((option) => option.id)).toEqual(['doc', 'pdf', 'html', 'txt']);
+  });
+
+  it('keeps source fonts, sizes, and colors in the Word export', async () => {
+    const { documentXml } = await buildDocxDocumentXml(
+      '<h1 style="font-family: Georgia, serif; font-size: 22pt; color: #333333; text-align: center">Lazos</h1>'
+      + '<p style="font-family: Georgia, serif; color: #444444">Montar 80 puntos.</p>',
+    );
+
+    expect(documentXml).toContain('w:ascii="Georgia"');
+    expect(documentXml).toContain('w:sz w:val="44"');
+    expect(documentXml).toContain('w:color w:val="333333"');
+    expect(documentXml).toContain('w:color w:val="444444"');
+  });
+
   it('uses market abbreviations in exported filenames without changing internal language codes', () => {
     expect(EXPORT_FILE_LANGUAGE_CODES).toEqual({
       en: 'EN', de: 'DE', fr: 'FR', es: 'ES', it: 'IT', nl: 'NL', sv: 'SE',
