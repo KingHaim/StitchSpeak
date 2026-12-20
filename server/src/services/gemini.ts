@@ -1,5 +1,7 @@
 import { GoogleGenAI, ThinkingLevel, Type, type Chat } from '@google/genai';
 import crypto from 'node:crypto';
+import { streamOpenAITranslation } from './openaiTranslate.js';
+import { withRetry } from './providerRetry.js';
 import { extractImages, buildImageCatalog, replaceImageMarkers } from './pdfImages.js';
 import { extractTypographyHints, buildTypographyCatalog } from './pdfTypography.js';
 import {
@@ -8,7 +10,7 @@ import {
   removePdfPageArtifacts,
 } from './pdfPageArtifacts.js';
 import { detectSourceKind, extractDocumentHtml } from './documentExtract.js';
-import { isProviderBillingExhausted, withExternalDeadline } from './externalDeadline.js';
+import { withExternalDeadline } from './externalDeadline.js';
 import {
   annotateSourceTopology,
   auditTranslatedTopology,
@@ -57,18 +59,6 @@ export function getAI(): GoogleGenAI {
   return aiClient;
 }
 
-const RETRYABLE_STATUS = new Set([429, 500, 502, 503, 504]);
-const RETRYABLE_UNDICI_CODES = new Set([
-  'UND_ERR_HEADERS_TIMEOUT',
-  'UND_ERR_BODY_TIMEOUT',
-  'UND_ERR_CONNECT_TIMEOUT',
-  'UND_ERR_SOCKET',
-  'ECONNRESET',
-  'ETIMEDOUT',
-  'EAI_AGAIN',
-]);
-const MAX_RETRIES = 2;
-const BASE_DELAY_MS = 1000;
 const TRANSLATION_DEADLINE_MS = 4 * 60 * 1000;
 const CHAT_DEADLINE_MS = 45 * 1000;
 const GLOSSARY_DEADLINE_MS = 20 * 1000;
@@ -93,71 +83,9 @@ export const VERIFIER_MIN_DEADLINE_BUDGET_MS = 25_000;
  */
 export const VERIFIER_DEADLINE_TAIL_MS = 10_000;
 
-function isRetryableError(err: any): boolean {
-  // Retrying cannot replenish the provider account and only delays the same
-  // deterministic failure while consuming request capacity.
-  if (isProviderBillingExhausted(err)) return false;
-  for (let current: any = err; current; current = current.cause) {
-    if (current?.name === 'AbortError' || current?.name === 'TimeoutError') return false;
-  }
-  const status = err?.status ?? err?.httpStatusCode;
-  if (RETRYABLE_STATUS.has(Number(status))) return true;
+export { withRetry };
 
-  // Walk the error chain to inspect the underlying undici cause (TypeError: fetch failed
-  // wraps a HeadersTimeoutError / BodyTimeoutError / etc. via `cause`).
-  for (let current: any = err; current; current = current.cause) {
-    const code = current?.code;
-    if (typeof code === 'string' && RETRYABLE_UNDICI_CODES.has(code)) return true;
-  }
-
-  const msg = String(err?.message ?? '');
-  return (
-    msg.includes('429') ||
-    msg.includes('503') ||
-    msg.includes('overloaded') ||
-    msg.includes('RESOURCE_EXHAUSTED') ||
-    msg.includes('UNAVAILABLE') ||
-    msg.includes('fetch failed') ||
-    msg.includes('Headers Timeout') ||
-    msg.includes('Body Timeout')
-  );
-}
-
-export async function withRetry<T>(fn: () => T | Promise<T>): Promise<T> {
-  let lastError: unknown;
-  for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
-    try {
-      return await fn();
-    } catch (err: any) {
-      lastError = err;
-      if (!isRetryableError(err) || attempt === MAX_RETRIES) throw err;
-
-      const status = err?.status ?? err?.httpStatusCode ?? err?.code ?? err?.cause?.code;
-      const msg = String(err?.message ?? '');
-      const delay = BASE_DELAY_MS * Math.pow(2, attempt) + Math.random() * 500;
-      console.log(
-        `[gemini] Retrying after ${Math.round(delay)}ms (attempt ${attempt + 1}/${MAX_RETRIES}, ${status || msg.slice(0, 80)})`,
-      );
-      await new Promise((resolve) => setTimeout(resolve, delay));
-    }
-  }
-  throw lastError;
-}
-
-// Centralized model id so the translation pipeline (PDF + document paths) stays
-// in sync when Gemini model names change.
-const TRANSLATION_MODEL = 'gemini-3.1-pro-preview';
 const TITLE_REPAIR_MODEL = 'gemini-3.5-flash';
-
-// gemini-3.1-pro-preview is a "thinking" model. Left at its default thinking
-// level it can spend 30-80s "reasoning" before emitting a single token, and the
-// total generation for a real pattern easily exceeds the edge/proxy response
-// timeout (Cloudflare/Railway), which kills the NDJSON stream mid-flight and
-// surfaces to the user as "The connection to the server was interrupted while
-// streaming the translation". Translation is a deterministic transformation, not
-// a reasoning task, so LOW thinking gives equivalent fidelity at roughly half the
-// latency and reliably lands inside the timeout window.
-const TRANSLATION_THINKING_CONFIG = { thinkingLevel: ThinkingLevel.LOW } as const;
 
 function getLanguageSpecificRules(language: string, sourceLanguage?: string): string {
   const handcrafted = getHandcraftedLanguageRules(language);
@@ -2187,7 +2115,7 @@ async function verifyAndRepairInlineEmphasis(
 
 export interface TranslatePatternOptions {
   /**
-   * Called for every text delta received from Gemini's streaming response.
+   * Called for every text delta received from the translation model's streaming response.
    * Use this to forward progress to a downstream client (e.g. NDJSON over HTTP).
    * The text contains raw model output; image markers like `[IMG_5]` are NOT
    * yet replaced. The fully marker-replaced HTML is the resolved `html` value.
@@ -2260,13 +2188,13 @@ ${examples}
 
 async function translatePdf(
   fileBuffer: Buffer,
-  mimeType: string,
+  _mimeType: string,
   language: string,
   sourceLanguage?: string,
   options: TranslatePatternOptions = {},
   signal?: AbortSignal,
+  fileName?: string,
 ): Promise<{ html: string; usage: TranslationUsage | null; reviewWarnings: TranslationTopologyWarning[] }> {
-  const base64Data = fileBuffer.toString('base64');
   const systemInstruction = createSystemInstruction(language, sourceLanguage);
 
   const [images, typographyHints, pageArtifacts] = await Promise.all([
@@ -2296,60 +2224,21 @@ async function translatePdf(
   // Streaming so the response headers arrive almost immediately. Otherwise large patterns
   // can take longer to generate than undici's default 5-minute headersTimeout, producing
   // `TypeError: fetch failed` / `UND_ERR_HEADERS_TIMEOUT` from the underlying Node fetch.
-  const { html: rawHtml, usage } = await withRetry(async () => {
-    const stream = await getAI().models.generateContentStream({
-      model: TRANSLATION_MODEL,
-      config: {
-        abortSignal: signal,
-        systemInstruction,
-        temperature: 0.1,
-        thinkingConfig: TRANSLATION_THINKING_CONFIG,
-      },
-      contents: [
-        {
-          parts: [
-            {
-              text: `${sourcePromptClause} and visually reconstruct this knitting pattern into ${language}. Translate every title, subtitle, and section heading into ${language}, including visible heading words embedded in decorative images or stylized graphics; preserve only genuine proper names or brand names. Pay special attention to TABLES and STITCH CHARTS; convert all of them into HTML <table> structures. Preserve the source pattern's exact multi-size formatting, including each size list's parentheses, commas, spacing, and bold/plain size markers. Ensure every technical term is correctly localized and all source language text is removed. Return raw HTML.`,
-            },
-            ...(catalogInstruction ? [{ text: catalogInstruction }] : []),
-            ...(typographyInstruction ? [{ text: typographyInstruction }] : []),
-            ...(artifactInstruction ? [{ text: artifactInstruction }] : []),
-            ...(translationMemoryInstruction ? [{ text: translationMemoryInstruction }] : []),
-            {
-              text: 'Remember: for stitch-chart legends (including LEGEND SYMBOL / LEGEND CANDIDATES, and also text-only symbol keys), you MUST rebuild a 2-column <table>: column 1 = original symbol ([IMG_N] bare in <td>, or the drawn glyph if no image); column 2 = ONLY the TRANSLATED meaning. NEVER leave English abbreviations like k2tog, ssk, CDD, knit, yarn over untranslated. Legend symbols override ROW groups — never put them in [ROW_N] or <p>[IMG_N]</p>. For other side-by-side photo rows, use [ROW_N] once instead of individual members. Never emit raw <img> tags.',
-            },
-            {
-              inlineData: { data: base64Data, mimeType },
-            },
-          ],
-        },
-      ],
-    });
+  const pdfPrompt = [
+    `${sourcePromptClause} and visually reconstruct this knitting pattern into ${language}. Translate every title, subtitle, and section heading into ${language}, including visible heading words embedded in decorative images or stylized graphics; preserve only genuine proper names or brand names. Pay special attention to TABLES and STITCH CHARTS; convert all of them into HTML <table> structures. Preserve the source pattern's exact multi-size formatting, including each size list's parentheses, commas, spacing, and bold/plain size markers. Ensure every technical term is correctly localized and all source language text is removed. Return raw HTML.`,
+    catalogInstruction,
+    typographyInstruction,
+    artifactInstruction,
+    translationMemoryInstruction,
+    'Remember: for stitch-chart legends (including LEGEND SYMBOL / LEGEND CANDIDATES, and also text-only symbol keys), you MUST rebuild a 2-column <table>: column 1 = original symbol ([IMG_N] bare in <td>, or the drawn glyph if no image); column 2 = ONLY the TRANSLATED meaning. NEVER leave English abbreviations like k2tog, ssk, CDD, knit, yarn over untranslated. Legend symbols override ROW groups — never put them in [ROW_N] or <p>[IMG_N]</p>. For other side-by-side photo rows, use [ROW_N] once instead of individual members. Never emit raw <img> tags.',
+  ].filter(Boolean).join('\n\n');
 
-    let aggregatedHtml = '';
-    let lastUsage: TranslationUsage | null = null;
-    for await (const chunk of stream) {
-      const delta = chunk.text;
-      if (typeof delta === 'string' && delta.length > 0) {
-        aggregatedHtml += delta;
-        if (options.onDelta) {
-          try {
-            options.onDelta(delta);
-          } catch (cbErr) {
-            console.warn('[gemini] onDelta callback threw:', cbErr);
-          }
-        }
-      }
-      if (chunk.usageMetadata) {
-        lastUsage = {
-          promptTokens: chunk.usageMetadata.promptTokenCount ?? 0,
-          candidateTokens: chunk.usageMetadata.candidatesTokenCount ?? 0,
-          totalTokens: chunk.usageMetadata.totalTokenCount ?? 0,
-        };
-      }
-    }
-
-    return { html: aggregatedHtml, usage: lastUsage };
+  const { html: rawHtml, usage } = await streamOpenAITranslation({
+    systemInstruction,
+    userText: pdfPrompt,
+    pdf: { buffer: fileBuffer, fileName },
+    signal,
+    onDelta: options.onDelta,
   });
 
   const repairedCover = await verifyAndRepairCoverHeadings(
@@ -2517,50 +2406,11 @@ async function translateDocumentHtml(
     : 'Detect the source language and translate';
   const translationMemoryInstruction = createTranslationMemoryInstruction(options.translationMemory);
 
-  const { html: rawHtml, usage } = await withRetry(async () => {
-    const stream = await getAI().models.generateContentStream({
-      model: TRANSLATION_MODEL,
-      config: {
-        abortSignal: signal,
-        systemInstruction,
-        temperature: 0.1,
-        thinkingConfig: TRANSLATION_THINKING_CONFIG,
-      },
-      contents: [
-        {
-          parts: [
-            {
-              text: `${sourcePromptClause} and faithfully reconstruct the following knitting pattern into ${language}. The pattern is provided as HTML extracted from a word-processor document. Translate every title and subtitle descriptor into ${language}; preserve only genuine proper names or brand names. Preserve all structure and TABLES, keep every [IMG_n] marker exactly in place, preserve the source pattern's exact multi-size formatting including each size list's parentheses, commas, spacing, and bold/plain size markers, localize every technical term, and remove all source-language text. Every data-source-id is immutable: translate only inside its existing element and never create, delete, merge, split, reorder, or retag source elements. Preserve empty paragraphs, <br> tags, page-break styles, list nesting, and table-cell boundaries exactly. Return raw HTML.\n\n${translationMemoryInstruction ? `${translationMemoryInstruction}\n\n` : ''}--- SOURCE PATTERN (HTML) ---\n${annotatedSource}\n--- END SOURCE PATTERN ---`,
-            },
-          ],
-        },
-      ],
-    });
-
-    let aggregatedHtml = '';
-    let lastUsage: TranslationUsage | null = null;
-    for await (const chunk of stream) {
-      const delta = chunk.text;
-      if (typeof delta === 'string' && delta.length > 0) {
-        aggregatedHtml += delta;
-        if (options.onDelta) {
-          try {
-            options.onDelta(delta);
-          } catch (cbErr) {
-            console.warn('[gemini] onDelta callback threw:', cbErr);
-          }
-        }
-      }
-      if (chunk.usageMetadata) {
-        lastUsage = {
-          promptTokens: chunk.usageMetadata.promptTokenCount ?? 0,
-          candidateTokens: chunk.usageMetadata.candidatesTokenCount ?? 0,
-          totalTokens: chunk.usageMetadata.totalTokenCount ?? 0,
-        };
-      }
-    }
-
-    return { html: aggregatedHtml, usage: lastUsage };
+  const { html: rawHtml, usage } = await streamOpenAITranslation({
+    systemInstruction,
+    userText: `${sourcePromptClause} and faithfully reconstruct the following knitting pattern into ${language}. The pattern is provided as HTML extracted from a word-processor document. Translate every title and subtitle descriptor into ${language}; preserve only genuine proper names or brand names. Preserve all structure and TABLES, keep every [IMG_n] marker exactly in place, preserve the source pattern's exact multi-size formatting including each size list's parentheses, commas, spacing, and bold/plain size markers, localize every technical term, and remove all source-language text. Every data-source-id is immutable: translate only inside its existing element and never create, delete, merge, split, reorder, or retag source elements. Preserve empty paragraphs, <br> tags, page-break styles, list nesting, and table-cell boundaries exactly. Return raw HTML.\n\n${translationMemoryInstruction ? `${translationMemoryInstruction}\n\n` : ''}--- SOURCE PATTERN (HTML) ---\n${annotatedSource}\n--- END SOURCE PATTERN ---`,
+    signal,
+    onDelta: options.onDelta,
   });
 
   const repairedCover = await verifyAndRepairCoverHeadings(
@@ -2663,7 +2513,7 @@ export async function translatePattern(
       ...options,
       deadlineAt: Date.now() + TRANSLATION_DEADLINE_MS,
     };
-    return withExternalDeadline('Gemini translation', TRANSLATION_DEADLINE_MS, (signal) =>
+    return withExternalDeadline('Translation', TRANSLATION_DEADLINE_MS, (signal) =>
       translateDocumentHtml(options.sourceHtml!, language, sourceLanguage, deadlineOptions, signal),
     );
   }
@@ -2677,8 +2527,8 @@ export async function translatePattern(
       ...options,
       deadlineAt: Date.now() + TRANSLATION_DEADLINE_MS,
     };
-    return withExternalDeadline('Gemini translation', TRANSLATION_DEADLINE_MS, (signal) =>
-      translatePdf(fileBuffer, mimeType, language, sourceLanguage, deadlineOptions, signal),
+    return withExternalDeadline('Translation', TRANSLATION_DEADLINE_MS, (signal) =>
+      translatePdf(fileBuffer, mimeType, language, sourceLanguage, deadlineOptions, signal, fileName),
     );
   }
 
@@ -2693,7 +2543,7 @@ export async function translatePattern(
     ...options,
     deadlineAt: Date.now() + TRANSLATION_DEADLINE_MS,
   };
-  return withExternalDeadline('Gemini translation', TRANSLATION_DEADLINE_MS, (signal) =>
+  return withExternalDeadline('Translation', TRANSLATION_DEADLINE_MS, (signal) =>
     translateDocumentHtml(sourceHtml, language, sourceLanguage, deadlineOptions, signal),
   );
 }

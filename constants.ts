@@ -39,8 +39,8 @@ export const PENDING_BUY_CREDITS_PACK_INDEX_KEY = 'ss_pending_buy_credits_pack_i
 
 export const PRICING = {
   translation: {
-    inputCostPer1MTokens: 2.00,
-    outputCostPer1MTokens: 12.00,
+    inputCostPer1MTokens: 8.00,
+    outputCostPer1MTokens: 40.00,
     fixedMargin: 6.00,
     includedPages: 10,
     pageSurcharge: 1.00,

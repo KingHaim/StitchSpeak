@@ -295,15 +295,15 @@ describe('locked-skeleton verification', () => {
 });
 
 describe('OpenAI recovery model lock', () => {
-  it('locks the documented API ids: gpt-6-astra preferred, gpt-5.6-sol fallback', () => {
-    expect(OPENAI_RECOVERY_MODEL_PREFERRED).toBe('gpt-6-astra');
+  it('locks the documented API ids: gpt-6.3-astra preferred, gpt-5.6-sol fallback', () => {
+    expect(OPENAI_RECOVERY_MODEL_PREFERRED).toBe('gpt-6.3-astra');
     expect(OPENAI_RECOVERY_MODEL_FALLBACK).toBe('gpt-5.6-sol');
   });
 
   it('detects "this key cannot call this model" errors for the astra→sol fallback', () => {
-    expect(isOpenAIModelUnavailableError({ status: 404, code: 'model_not_found', message: 'The model `gpt-6-astra` does not exist' })).toBe(true);
+    expect(isOpenAIModelUnavailableError({ status: 404, code: 'model_not_found', message: 'The model `gpt-6.3-astra` does not exist' })).toBe(true);
     expect(isOpenAIModelUnavailableError({ status: 404, message: 'Not found' })).toBe(true);
-    expect(isOpenAIModelUnavailableError({ status: 403, message: 'You do not have access to model gpt-6-astra' })).toBe(true);
+    expect(isOpenAIModelUnavailableError({ status: 403, message: 'You do not have access to model gpt-6.3-astra' })).toBe(true);
     expect(isOpenAIModelUnavailableError({ status: 400, message: 'Unsupported model' })).toBe(true);
     // Transient failures must NOT trigger a silent model switch.
     expect(isOpenAIModelUnavailableError({ status: 429, message: 'Rate limit reached' })).toBe(false);

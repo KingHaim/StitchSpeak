@@ -39,7 +39,7 @@ import {
 
 const router = Router();
 
-// Translation invokes Gemini on uploaded documents — the most expensive call in
+// Translation invokes GPT-6.3 Astra on uploaded documents — the most expensive call in
 // the app. Cap per user/IP to contain cost and quota-exhaustion abuse.
 const translateRateLimit = rateLimit({ windowMs: 60_000, max: 20, name: 'translate' });
 const streamTokenRateLimit = rateLimit({ windowMs: 60_000, max: 30, name: 'translate-stream-token' });
