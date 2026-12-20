@@ -13,6 +13,8 @@ import {
   exportPatternDoc,
   exportPatternHtml,
   exportPatternText,
+  preferredDownloadFormat,
+  sortDownloadFormats,
 } from '../../services/pdfExport';
 import type { TranslationRecord } from '../../types';
 import { useAuth } from '../../contexts/auth-context';
@@ -941,7 +943,7 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({ onNavigateToTranslate 
                                 role="menu"
                                 className="absolute left-0 bottom-full mb-2 w-44 bg-surface-container-lowest border border-outline-variant/20 rounded-xl shadow-xl overflow-hidden py-1 z-20 animate-in fade-in zoom-in duration-100 origin-bottom-left"
                               >
-                                {downloadOptions.map((option) => (
+                                {sortDownloadFormats(downloadOptions, record.fileName).map((option) => (
                                   <button
                                     key={option.id}
                                     type="button"
@@ -951,6 +953,7 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({ onNavigateToTranslate 
                                   >
                                     <Icon name={option.icon} className="text-lg text-primary" />
                                     {option.label}
+                                    {option.id === preferredDownloadFormat(record.fileName) ? ' · same as original' : ''}
                                   </button>
                                 ))}
                               </div>
@@ -1184,7 +1187,7 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({ onNavigateToTranslate 
                       role="menu"
                       className="absolute left-0 top-full mt-2 w-48 bg-surface-container-lowest border border-outline-variant/20 rounded-xl shadow-xl overflow-hidden py-1 z-20 animate-in fade-in zoom-in duration-100 origin-top-left"
                     >
-                      {downloadOptions.map((option) => (
+                      {sortDownloadFormats(downloadOptions, fullViewRecord.fileName).map((option) => (
                         <button
                           key={option.id}
                           type="button"
@@ -1194,6 +1197,7 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({ onNavigateToTranslate 
                         >
                           <Icon name={option.icon} className="text-lg text-primary" />
                           {option.label}
+                          {option.id === preferredDownloadFormat(fullViewRecord.fileName) ? ' · same as original' : ''}
                         </button>
                       ))}
                     </div>

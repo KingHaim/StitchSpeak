@@ -14,25 +14,24 @@ const PATTERN_EXPORT_CSS = `
     width: ${EXPORT_WIDTH_PX}px;
     box-sizing: border-box;
     background: #ffffff;
-    color: #000000 !important;
-    font-family: Arial, Helvetica, sans-serif !important;
+    color: #000000;
+    font-family: Arial, Helvetica, sans-serif;
     font-size: 16px;
     line-height: 1.75;
     padding: 32px 36px;
   }
   .pdf-pattern * {
-    color: #000000 !important;
-    font-family: Arial, Helvetica, sans-serif !important;
+    font-family: inherit;
   }
   .pdf-pattern h1, .pdf-pattern h2, .pdf-pattern h3,
   .pdf-pattern h4, .pdf-pattern h5, .pdf-pattern h6 {
-    color: #000000;
+    color: inherit;
     margin: 1.5em 0 0.5em;
     line-height: 1.3;
     font-family: inherit;
   }
   .pdf-pattern h1 { font-size: 2rem; font-weight: 700; margin-top: 0; }
-  .pdf-pattern h2 { font-size: 1.5rem; font-weight: 700; border-bottom: 1px solid #E8DDD3; padding-bottom: 0.25em; }
+  .pdf-pattern h2 { font-size: 1.5rem; font-weight: 700; }
   .pdf-pattern h3 { font-size: 1.25rem; font-weight: 600; }
   .pdf-pattern h4 { font-size: 1.05rem; font-weight: 600; }
   .pdf-pattern p { margin: 0 0 0.75em; }
@@ -55,11 +54,9 @@ const PATTERN_EXPORT_CSS = `
     text-align: left;
   }
   .pdf-pattern th {
-    background: #FAF6F1;
     font-weight: 600;
-    color: #000000;
+    color: inherit;
   }
-  .pdf-pattern tr:nth-child(even) td { background: #FDFBF9; }
   .pdf-pattern hr {
     border: none;
     border-top: 1px solid #E8DDD3;
@@ -195,6 +192,51 @@ interface TextRunOptions {
   bold?: boolean;
   italic?: boolean;
   underline?: boolean;
+  fontFamily?: string;
+  fontSizeHalfPoints?: number;
+  color?: string;
+}
+
+function cssFontFamily(style: string): string | undefined {
+  const match = style.match(/font-family\s*:\s*([^;]+)/i);
+  const family = match?.[1]?.split(',')[0]?.replace(/['"]/g, '').trim();
+  return family || undefined;
+}
+
+function cssFontSizeHalfPoints(style: string): number | undefined {
+  const match = style.match(/font-size\s*:\s*([\d.]+)\s*(px|pt|em|rem)?/i);
+  if (!match) return undefined;
+  const value = Number(match[1]);
+  if (!Number.isFinite(value) || value <= 0) return undefined;
+  const unit = (match[2] || 'px').toLowerCase();
+  const points = unit === 'pt' ? value : unit === 'em' || unit === 'rem' ? value * 11 : value * 0.75;
+  return Math.max(16, Math.min(72, Math.round(points * 2)));
+}
+
+function cssColorHex(style: string): string | undefined {
+  const match = style.match(/(?:^|;)\s*color\s*:\s*([^;]+)/i);
+  const raw = match?.[1]?.trim();
+  if (!raw) return undefined;
+  const hex = raw.match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/i);
+  if (hex) {
+    const value = hex[1];
+    return (value.length === 3 ? value.split('').map((part) => part + part).join('') : value).toUpperCase();
+  }
+  const rgb = raw.match(/^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
+  if (!rgb) return undefined;
+  return [rgb[1], rgb[2], rgb[3]]
+    .map((part) => Math.max(0, Math.min(255, Number(part))).toString(16).padStart(2, '0'))
+    .join('')
+    .toUpperCase();
+}
+
+function styleRunOptions(style: string, base: TextRunOptions = {}): TextRunOptions {
+  return {
+    ...base,
+    fontFamily: cssFontFamily(style) ?? base.fontFamily,
+    fontSizeHalfPoints: cssFontSizeHalfPoints(style) ?? base.fontSizeHalfPoints,
+    color: cssColorHex(style) ?? base.color,
+  };
 }
 
 function textRunProperties(options: TextRunOptions = {}): string {
@@ -202,6 +244,11 @@ function textRunProperties(options: TextRunOptions = {}): string {
     options.bold ? '<w:b/>' : '',
     options.italic ? '<w:i/>' : '',
     options.underline ? '<w:u w:val="single"/>' : '',
+    options.fontFamily
+      ? `<w:rFonts w:ascii="${escapeXml(options.fontFamily)}" w:hAnsi="${escapeXml(options.fontFamily)}" w:cs="${escapeXml(options.fontFamily)}"/>`
+      : '',
+    options.fontSizeHalfPoints ? `<w:sz w:val="${options.fontSizeHalfPoints}"/><w:szCs w:val="${options.fontSizeHalfPoints}"/>` : '',
+    options.color ? `<w:color w:val="${options.color}"/>` : '',
   ].join('');
 }
 
@@ -410,22 +457,23 @@ function inlineRuns(node: Node, context: DocxBuildContext, options: TextRunOptio
     return image ? imageRun(image) : '';
   }
 
-  const inlineStyle = node.getAttribute('style')?.toLowerCase() ?? '';
+  const inlineStyle = node.getAttribute('style') ?? '';
   const nextOptions: TextRunOptions = {
+    ...styleRunOptions(inlineStyle, options),
     bold:
       options.bold ||
       tagName === 'strong' ||
       tagName === 'b' ||
-      /font-weight\s*:\s*(bold|[6-9]00)/.test(inlineStyle),
+      /font-weight\s*:\s*(bold|[6-9]00)/i.test(inlineStyle),
     italic:
       options.italic ||
       tagName === 'em' ||
       tagName === 'i' ||
-      /font-style\s*:\s*italic/.test(inlineStyle),
+      /font-style\s*:\s*italic/i.test(inlineStyle),
     underline:
       options.underline ||
       tagName === 'u' ||
-      /text-decoration[^;]*underline/.test(inlineStyle),
+      /text-decoration[^;]*underline/i.test(inlineStyle),
   };
 
   return Array.from(node.childNodes).map((child) => inlineRuns(child, context, nextOptions)).join('');
@@ -438,7 +486,9 @@ function blockToDocx(node: Element, context: DocxBuildContext, listPrefix?: stri
     return paragraph(inlineRuns(node, context));
   }
 
-  const runs = Array.from(node.childNodes).map((child) => inlineRuns(child, context)).join('');
+  const runs = Array.from(node.childNodes)
+    .map((child) => inlineRuns(child, context, styleRunOptions(node.getAttribute('style') ?? '')))
+    .join('');
 
   switch (tagName) {
     case 'h1': {
@@ -705,6 +755,45 @@ function headingFontSize(tag: string): number {
   }
 }
 
+function elementFontSizePt(element: Element, fallback: number): number {
+  const style = element.getAttribute('style') ?? '';
+  const match = style.match(/font-size\s*:\s*([\d.]+)\s*(px|pt|em|rem)?/i);
+  if (!match) return fallback;
+  const value = Number(match[1]);
+  if (!Number.isFinite(value) || value <= 0) return fallback;
+  const unit = (match[2] || 'px').toLowerCase();
+  const points = unit === 'pt' ? value : unit === 'em' || unit === 'rem' ? value * 11 : value * 0.75;
+  return Math.max(8, Math.min(36, points));
+}
+
+function elementTextColor(element: Element): [number, number, number] {
+  const hex = cssColorHex(element.getAttribute('style') ?? '');
+  if (!hex) return [0, 0, 0];
+  return [
+    Number.parseInt(hex.slice(0, 2), 16),
+    Number.parseInt(hex.slice(2, 4), 16),
+    Number.parseInt(hex.slice(4, 6), 16),
+  ];
+}
+
+export type DownloadFormat = 'pdf' | 'doc' | 'html' | 'txt';
+
+export function preferredDownloadFormat(sourceFileName?: string): DownloadFormat {
+  const extension = sourceFileName?.trim().toLowerCase().match(/\.([a-z0-9]+)$/)?.[1];
+  if (extension === 'docx' || extension === 'doc' || extension === 'rtf') return 'doc';
+  if (extension === 'txt') return 'txt';
+  if (extension === 'html' || extension === 'htm') return 'html';
+  return 'pdf';
+}
+
+export function sortDownloadFormats<T extends { id: DownloadFormat }>(
+  options: T[],
+  sourceFileName?: string,
+): T[] {
+  const preferred = preferredDownloadFormat(sourceFileName);
+  return [...options].sort((left, right) => Number(right.id === preferred) - Number(left.id === preferred));
+}
+
 function collectExportBlocks(root: Element): Element[] {
   const blocks: Element[] = [];
   const walk = (element: Element): void => {
@@ -948,12 +1037,14 @@ export async function buildPatternPdfBytes(html: string): Promise<Uint8Array> {
     fontSize: number,
     weight: 'normal' | 'bold',
     extraAfter = 6,
+    alignment: ParagraphAlignment | undefined = undefined,
+    color: [number, number, number] = [0, 0, 0],
   ): void => {
     const meaningful = spans.some((span) => span.text.replace(/\s+/g, ' ').trim());
     if (!meaningful) return;
     pdf.setFont(fontFamily, weight);
     pdf.setFontSize(fontSize);
-    pdf.setTextColor(0, 0, 0);
+    pdf.setTextColor(color[0], color[1], color[2]);
     const lineHeight = fontSize * 1.35;
 
     type Piece = { text: string; href?: string; width: number };
@@ -971,65 +1062,65 @@ export async function buildPatternPdfBytes(html: string): Promise<Uint8Array> {
       }
     }
 
-    let x = left;
-    let lineStarted = false;
-    ensureSpace(lineHeight);
-
-    const breakLine = (): void => {
-      y += lineHeight;
-      x = left;
-      lineStarted = false;
-      ensureSpace(lineHeight);
+    const lines: Piece[][] = [[]];
+    let lineWidth = 0;
+    const pushLine = (): void => {
+      lines.push([]);
+      lineWidth = 0;
     };
-
-    const paint = (text: string, href: string | undefined, width: number): void => {
-      const baseline = (): number => y + fontSize * 0.85;
-      const write = (value: string, atX: number): number => {
-        if (href) return pdf.textWithLink(value, atX, baseline(), { url: href });
-        pdf.text(value, atX, baseline());
-        return pdf.getTextWidth(value);
-      };
-
-      if (text === '\n') {
-        breakLine();
-        return;
+    for (const piece of pieces) {
+      if (piece.text === '\n') {
+        pushLine();
+        continue;
       }
-      if (/^\s+$/.test(text)) {
-        if (!lineStarted) return;
-        if (x + width > left + contentWidth) {
-          breakLine();
-          return;
-        }
-        x += width;
-        return;
-      }
-      if (lineStarted && x + width > left + contentWidth + 0.5) {
-        breakLine();
-      }
-      if (!lineStarted && width > contentWidth) {
+      if (/^\s+$/.test(piece.text) && lineWidth === 0) continue;
+      if (lineWidth > 0 && lineWidth + piece.width > contentWidth + 0.5) pushLine();
+      if (lineWidth === 0 && piece.width > contentWidth) {
         let chunk = '';
-        for (const character of text) {
+        for (const character of piece.text) {
           const next = chunk + character;
           if (chunk && pdf.getTextWidth(next) > contentWidth) {
-            write(chunk, x);
-            breakLine();
+            lines[lines.length - 1].push({ text: chunk, href: piece.href, width: pdf.getTextWidth(chunk) });
+            pushLine();
             chunk = character;
           } else {
             chunk = next;
           }
         }
         if (chunk) {
-          x += write(chunk, x);
-          lineStarted = true;
+          const width = pdf.getTextWidth(chunk);
+          lines[lines.length - 1].push({ text: chunk, href: piece.href, width });
+          lineWidth = width;
         }
-        return;
+        continue;
       }
-      x += write(text, x);
-      lineStarted = true;
+      lines[lines.length - 1].push(piece);
+      lineWidth += piece.width;
+    }
+
+    const paintLine = (line: Piece[]): void => {
+      const width = line.reduce((sum, piece) => sum + piece.width, 0);
+      let x = left;
+      if (alignment === 'center') x = left + Math.max(0, (contentWidth - width) / 2);
+      if (alignment === 'right') x = left + Math.max(0, contentWidth - width);
+      ensureSpace(lineHeight);
+      const baseline = y + fontSize * 0.85;
+      for (const piece of line) {
+        if (piece.href) pdf.textWithLink(piece.text, x, baseline, { url: piece.href });
+        else pdf.text(piece.text, x, baseline);
+        x += piece.width;
+      }
+      y += lineHeight;
     };
 
-    for (const piece of pieces) paint(piece.text, piece.href, piece.width);
-    y += lineHeight + extraAfter;
+    for (const line of lines) {
+      if (line.length === 0) {
+        y += lineHeight;
+        continue;
+      }
+      paintLine(line);
+    }
+    y += extraAfter;
   };
 
   const writeTable = (table: HTMLTableElement): void => {
@@ -1201,11 +1292,18 @@ export async function buildPatternPdfBytes(html: string): Promise<Uint8Array> {
     }
     const nestedImages = Array.from(block.querySelectorAll('img'));
     const weight: 'normal' | 'bold' = /^h[1-6]$/.test(tag) ? 'bold' : 'normal';
-    const fontSize = headingFontSize(tag);
+    const fontSize = elementFontSizePt(block, headingFontSize(tag));
     const prefix = tag === 'li' ? listItemPrefix(block) : '';
     const spans = spansFromElement(block);
     if (prefix) spans.unshift({ text: prefix });
-    writeSpans(spans, fontSize, weight, /^h[1-6]$/.test(tag) ? 8 : 6);
+    writeSpans(
+      spans,
+      fontSize,
+      weight,
+      /^h[1-6]$/.test(tag) ? 8 : 6,
+      elementAlignment(block),
+      elementTextColor(block),
+    );
     for (const img of nestedImages) {
       await writeImage(img);
     }

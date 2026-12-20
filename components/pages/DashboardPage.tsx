@@ -38,6 +38,8 @@ import {
   exportPatternDoc,
   exportPatternHtml,
   exportPatternText,
+  preferredDownloadFormat,
+  sortDownloadFormats,
 } from '../../services/pdfExport';
 import { useAuth } from '../../contexts/auth-context';
 import { useCredits } from '../../contexts/credit-context';
@@ -1580,7 +1582,7 @@ export const DashboardPage: React.FC = () => {
                             role="menu"
                             className="absolute left-1/2 md:left-0 bottom-full mb-2 w-48 -translate-x-1/2 md:translate-x-0 bg-surface-container-lowest border border-outline-variant/20 rounded-xl shadow-xl overflow-hidden py-1 z-20 animate-in fade-in zoom-in duration-100 origin-bottom"
                           >
-                            {studioExportOptions.map((option) => (
+                            {sortDownloadFormats(studioExportOptions, selectedJob.fileName).map((option) => (
                               <button
                                 key={option.id}
                                 type="button"
@@ -1592,6 +1594,7 @@ export const DashboardPage: React.FC = () => {
                                   {option.icon}
                                 </span>
                                 {option.label}
+                                {option.id === preferredDownloadFormat(selectedJob.fileName) ? ' · same as original' : ''}
                               </button>
                             ))}
                           </div>

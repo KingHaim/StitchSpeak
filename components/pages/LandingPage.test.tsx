@@ -69,6 +69,9 @@ describe('LandingPage FAQ', () => {
     expect(faq?.textContent).toContain('Unlock the full translation and export');
     expect(faq?.textContent).toContain('What happens if a translation fails?');
     expect(faq?.textContent).toContain('Will the translated file look exactly like my original?');
+    expect(faq?.textContent).toContain('StitchSpeak keeps the uploaded pattern’s format');
+    expect(faq?.textContent).toContain('download it in the same format as the uploaded pattern');
+    expect(faq?.textContent).not.toContain('Not pixel for pixel');
     expect(faq?.textContent).toContain('Built for patterns. Still reviewed by you.');
     expect(faq?.textContent).not.toContain('Is StitchSpeak free?');
     expect(faq?.textContent).not.toMatch(/\bAI\b|Gemini/i);
@@ -88,6 +91,7 @@ describe('LandingPage FAQ', () => {
     expect(container.querySelector('[aria-label="Idioma de la web"]')).not.toBeNull();
     expect(container.querySelector('h1')?.textContent).toMatch(/patrones de punto y ganchillo/i);
     expect(container.textContent).toContain('¿Cómo se calcula el precio de una traducción?');
+    expect(container.textContent).toContain('StitchSpeak conserva el formato del patrón subido');
     expect(container.textContent).toContain('Desbloquea la traducción completa y la exportación');
     expect(container.textContent).toContain('Empezar a traducir');
     expect(document.title).toBe('Traducción de patrones de punto y ganchillo | StitchSpeak');
