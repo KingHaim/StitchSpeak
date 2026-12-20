@@ -248,6 +248,56 @@ describe('lemon squeezy webhook', () => {
     });
   });
 
+  it('ignores paid orders for other products on the same store', async () => {
+    await withWebhook(async (base) => {
+      const before = creditStore.paymentReconciliationHealth();
+      const response = await postWebhook(base, {
+        meta: { event_name: 'order_created', test_mode: true },
+        data: {
+          id: '4101692',
+          attributes: {
+            status: 'paid',
+            user_email: 'knitting-qa@example.com',
+            refunded: false,
+            subtotal: 750,
+            total: 750,
+            discount_total: 0,
+            first_order_item: {
+              variant_id: 999001,
+              product_name: 'Beary Cozy Set — checkout test',
+            },
+          },
+        },
+      });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ received: true, ignored: true });
+      expect(creditStore.getUnappliedOrder('4101692')).toBeNull();
+      expect(creditStore.paymentReconciliationHealth().ok).toBe(before.ok);
+    });
+  });
+
+  it('ignores refunds for other products on the same store', async () => {
+    await withWebhook(async (base) => {
+      const before = creditStore.paymentReconciliationHealth();
+      const response = await postWebhook(base, {
+        meta: { event_name: 'order_refunded' },
+        data: {
+          id: '4101691',
+          attributes: {
+            status: 'refunded',
+            refunded_amount: 750,
+            first_order_item: { variant_id: 999001 },
+          },
+        },
+      });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ received: true, ignored: true });
+      expect(creditStore.paymentReconciliationHealth().unresolvedAnomalies).toBe(
+        before.unresolvedAnomalies,
+      );
+    });
+  });
+
   it('treats a concurrent duplicate as idempotent instead of 500', async () => {
     await withWebhook(async (base) => {
       const payload = orderCreatedPayload({

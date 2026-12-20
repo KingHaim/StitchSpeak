@@ -212,7 +212,7 @@ const stmts = {
     ORDER BY updated_at DESC, order_id DESC
   `),
   listPaidUnresolvedUnapplied: db.prepare(`
-    SELECT u.order_id
+    SELECT u.order_id, u.reason
     FROM unapplied_orders u
     LEFT JOIN payment_orders p ON p.order_id = u.order_id
     LEFT JOIN payment_dismissals d ON d.order_id = u.order_id
@@ -232,7 +232,7 @@ const stmts = {
   `),
   getDismissal: db.prepare<[string]>('SELECT order_id FROM payment_dismissals WHERE order_id = ?'),
   unresolvedOrderAnomalies: db.prepare(`
-    SELECT a.reference AS order_id
+    SELECT a.reference AS order_id, a.kind
     FROM payment_anomalies a
     LEFT JOIN payment_orders p ON p.order_id = a.reference
     LEFT JOIN payment_dismissals d ON d.order_id = a.reference
@@ -700,22 +700,49 @@ export function isPaymentOrderDismissed(orderId: string): boolean {
   return Boolean(stmts.getDismissal.get(orderId));
 }
 
+export interface UnresolvedPaymentGap {
+  orderId: string;
+  reason: string;
+  source: 'unapplied' | 'anomaly';
+}
+
 export function paymentReconciliationHealth(): {
   ok: boolean;
   recentAnomalies: number;
   unresolvedPaidOrders: number;
   unresolvedAnomalies: number;
+  unresolved: UnresolvedPaymentGap[];
 } {
-  const paidUnapplied = stmts.listPaidUnresolvedUnapplied.all() as Array<{ order_id: string }>;
-  const openAnomalies = stmts.unresolvedOrderAnomalies.all() as Array<{ order_id: string }>;
+  const paidUnapplied = stmts.listPaidUnresolvedUnapplied.all() as Array<{
+    order_id: string;
+    reason: string;
+  }>;
+  const openAnomalies = stmts.unresolvedOrderAnomalies.all() as Array<{
+    order_id: string;
+    kind: string;
+  }>;
   const unresolvedPaidOrders = paidUnapplied.length;
-  const unresolvedAnomalies = new Set(openAnomalies.map((row) => row.order_id)).size;
+  const anomalyOrderIds = new Set(openAnomalies.map((row) => row.order_id));
+  const unresolvedAnomalies = anomalyOrderIds.size;
   const recentAnomalies = unresolvedPaidOrders + unresolvedAnomalies;
+  const unresolved: UnresolvedPaymentGap[] = [
+    ...paidUnapplied.map((row) => ({
+      orderId: row.order_id,
+      reason: row.reason,
+      source: 'unapplied' as const,
+    })),
+    ...[...anomalyOrderIds].map((orderId) => ({
+      orderId,
+      reason: openAnomalies.find((row) => row.order_id === orderId)?.kind || 'anomaly',
+      source: 'anomaly' as const,
+    })),
+  ];
   return {
     ok: recentAnomalies === 0,
     recentAnomalies,
     unresolvedPaidOrders,
     unresolvedAnomalies,
+    unresolved,
   };
 }
 

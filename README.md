@@ -59,7 +59,8 @@ Before switching real users on:
 - The `Production health` GitHub Actions workflow checks `/health/deep` every 15
   minutes. Keep GitHub Actions failure notifications enabled for the repository.
 - The same workflow checks `/health/payments`; verified webhook reconciliation
-  failures trigger alerts for one hour without taking the API offline.
+  failures stay red until the paid order is credited or an admin dismisses it.
+  Orders for other products on the same Lemon Squeezy store are ignored.
 - The `CI` GitHub Actions workflow must pass before merging to `main`.
 
 ### Lemon Squeezy setup

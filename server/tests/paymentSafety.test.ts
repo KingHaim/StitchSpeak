@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'stitchspeak-payment-safety-'));
 process.env.DATA_DIR = dataDir;
+process.env.LEMON_SQUEEZY_VARIANT_ID = '12345';
 
 let store: typeof import('../src/services/creditStore');
 let reconcile: typeof import('../src/services/paymentReconcile');
@@ -79,6 +80,61 @@ describe('unapplied orders and persistent payment health', () => {
     expect(store.paymentReconciliationHealth().ok).toBe(false);
     expect(reconcile.dismissUnappliedOrder('dismiss-me', 'owner@example.com')).toEqual({ dismissed: true });
     expect(store.paymentReconciliationHealth().ok).toBe(true);
+  });
+
+  it('dismisses leftover unrelated store orders so health can recover', () => {
+    store.saveUnappliedOrder({
+      orderId: '4101691',
+      reason: 'wrong_variant',
+      status: 'paid',
+      payload: {
+        meta: { event_name: 'order_created', test_mode: true },
+        data: {
+          id: '4101691',
+          attributes: {
+            status: 'paid',
+            first_order_item: { variant_id: 999001, product_name: 'Beary Cozy Set — checkout test' },
+          },
+        },
+      },
+    });
+    store.recordPaymentAnomaly('wrong_variant', '4101691');
+    store.saveUnappliedOrder({
+      orderId: 'keep-credit-order',
+      reason: 'missing_sub',
+      status: 'paid',
+      payload: {
+        meta: { custom_data: { packId: 'credits_7', credits: '7' } },
+        data: { id: 'keep-credit-order', attributes: { first_order_item: { variant_id: 12345 } } },
+      },
+      packId: 'credits_7',
+      credits: 7,
+    });
+    process.env.LEMON_SQUEEZY_VARIANT_ID = '12345';
+    expect(store.paymentReconciliationHealth().ok).toBe(false);
+    expect(reconcile.dismissUnrelatedStoreOrders()).toBe(1);
+    expect(store.isPaymentOrderDismissed('4101691')).toBe(true);
+    expect(store.getUnappliedOrder('keep-credit-order')?.orderId).toBe('keep-credit-order');
+    expect(store.paymentReconciliationHealth()).toMatchObject({
+      ok: false,
+      unresolvedPaidOrders: 1,
+      unresolvedAnomalies: 0,
+    });
+    reconcile.dismissUnappliedOrder('keep-credit-order', 'owner@example.com');
+    expect(store.paymentReconciliationHealth().ok).toBe(true);
+  });
+
+  it('does not auto-dismiss a real credit order whose payload is incomplete', () => {
+    store.saveUnappliedOrder({
+      orderId: 'incomplete-credit-order',
+      reason: 'missing_sub',
+      status: 'paid',
+      payload: { data: { id: 'incomplete-credit-order' } },
+    });
+    expect(reconcile.dismissUnrelatedStoreOrders()).toBe(0);
+    expect(store.isPaymentOrderDismissed('incomplete-credit-order')).toBe(false);
+    expect(store.paymentReconciliationHealth().ok).toBe(false);
+    reconcile.dismissUnappliedOrder('incomplete-credit-order', 'owner@example.com');
   });
 
   it('does not hold health red for pending unapplied orders', () => {
