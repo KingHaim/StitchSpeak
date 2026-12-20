@@ -34,6 +34,7 @@ import { operationalCleanupHealth, scheduleOperationalCleanup } from './services
 import { recoveryDrillHealth, scheduleRecoveryDrills } from './services/recoveryDrill.js';
 import { clearAllTranslationLeases } from './services/translationLeaseStore.js';
 import { refundOrphanedPendingCharges } from './services/creditStore.js';
+import { dismissUnrelatedStoreOrders } from './services/paymentReconcile.js';
 
 const app = express();
 const PORT = parseInt(process.env.PORT || '3001', 10);
@@ -290,6 +291,14 @@ if (orphanedLeases > 0) {
 const refundedCharges = refundOrphanedPendingCharges();
 for (const charge of refundedCharges) {
   console.log(`[startup] refunded orphaned ${charge.kind} charge: ${charge.amount} credits to ${charge.sub}`);
+}
+
+// Store-wide Lemon Squeezy webhooks can persist another product's paid order
+// as an unapplied StitchSpeak payment. Those leftovers keep /health/payments
+// red until they are dismissed; they are not customer credit purchases.
+const dismissedUnrelatedOrders = dismissUnrelatedStoreOrders();
+if (dismissedUnrelatedOrders > 0) {
+  console.log(`[startup] dismissed ${dismissedUnrelatedOrders} unrelated store order(s)`);
 }
 
 installGracefulShutdown(server, () => {
