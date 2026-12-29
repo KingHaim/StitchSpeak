@@ -47,7 +47,8 @@ const appTree = isHomepagePrototype() ? (
 const root = ReactDOM.createRoot(rootElement);
 root.render(
   <React.StrictMode>
-    {/* Cookieless Vercel Web Analytics — independent of PostHog consent. No-op off Vercel. */}
+    {/* Cookieless Vercel Web Analytics — independent of PostHog consent.
+        Off Vercel (e.g. GitHub Pages) the insights script 404s, logs once, and collects nothing. */}
     <Analytics />
     {googleClientId ? (
       // Keep the Google iframe text in sync with the custom English "Sign in" overlay on landing.
