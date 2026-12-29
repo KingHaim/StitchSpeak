@@ -1,6 +1,7 @@
 
 import React from 'react';
 import ReactDOM from 'react-dom/client';
+import { Analytics } from '@vercel/analytics/react';
 import { GoogleOAuthProvider } from '@react-oauth/google';
 import App from './App';
 import { AuthProvider } from './contexts/AuthContext';
@@ -46,6 +47,8 @@ const appTree = isHomepagePrototype() ? (
 const root = ReactDOM.createRoot(rootElement);
 root.render(
   <React.StrictMode>
+    {/* Cookieless Vercel Web Analytics — independent of PostHog consent. No-op off Vercel. */}
+    <Analytics />
     {googleClientId ? (
       // Keep the Google iframe text in sync with the custom English "Sign in" overlay on landing.
       <GoogleOAuthProvider clientId={googleClientId} locale="en">
