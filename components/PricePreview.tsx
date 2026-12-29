@@ -20,9 +20,6 @@ export const PricePreview: React.FC<PricePreviewProps> = ({
   const costDisplay = isAuthenticated
     ? `${estimate.translationCost.toFixed(1)} credits`
     : formatPrice(estimate.translationCost);
-  const pageSurchargeDisplay = isAuthenticated
-    ? `${estimate.breakdown.pageSurcharge.toFixed(1)} credits`
-    : formatPrice(estimate.breakdown.pageSurcharge);
   const showBalance = isAuthenticated && typeof creditBalance === 'number';
   const balanceAfter = showBalance
     ? Math.max(0, creditBalance - estimate.translationCost)
@@ -78,9 +75,6 @@ export const PricePreview: React.FC<PricePreviewProps> = ({
 
       <div className="text-xs text-on-surface-variant px-1 space-y-1">
         <p>File: {metrics.fileSizeKB} KB</p>
-        {estimate.breakdown.pageSurcharge > 0 && (
-          <p>Includes {pageSurchargeDisplay} page surcharge for patterns over 10 pages.</p>
-        )}
         {!isAuthenticated && <p>Sign in to use credits and save this pattern to your library.</p>}
       </div>
     </div>
