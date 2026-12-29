@@ -16,5 +16,5 @@
         "noFallthroughCasesInSwitch": true
     },
     "include": ["**/*.ts", "**/*.tsx"],
-    "exclude": ["node_modules", "dist", "server", "scripts", "vite.config.ts"]
+    "exclude": ["node_modules", "dist", "server", "vite.config.ts"]
 }
