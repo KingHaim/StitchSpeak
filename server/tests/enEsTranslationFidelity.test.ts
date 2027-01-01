@@ -48,19 +48,21 @@ describe('EN→ES fidelity — dropped Chart A headings and policy/copyright', (
   <p>Copyright © 2024 Cedar Ridge Designs. All rights reserved. Unauthorized reproduction is prohibited. See the policy at the end of this pattern for licensing terms.</p>
 </div>`;
 
-  it('keeps every Chart A heading and the policy paragraph when the model drops them (low hit-rate)', () => {
+  it('falls back to translated HTML on a low hit-rate and retries only chart titles and policy', () => {
     const source = annotateSourceTopology(SYNTHETIC_SOURCE);
-    // Model rebuilds almost nothing with matching ids — historically this
-    // abandoned the source skeleton (hitRate < 0.5) and the headings vanished.
+    // Model rebuilds almost nothing with matching ids — keep the Spanish
+    // translation instead of shipping an English source skeleton.
     const fakeModel = `<div>
       <h2 data-source-id="src-1" data-o="Cedar Ridge Pullover">Jersey Cedar Ridge</h2>
       <p data-source-id="src-14" data-o="Work Chart A as follows for every size.">Trabaja el Gráfico A como se indica para cada talla.</p>
     </div>`;
 
     const projected = projectTranslationOntoSource(source, fakeModel);
-    expect(projected.html.match(/Chart A/g)?.length ?? 0).toBeGreaterThanOrEqual(6);
-    expect(projected.html).toMatch(/Copyright © 2024 Cedar Ridge Designs/);
-    expect(projected.omittedIds.length).toBeGreaterThanOrEqual(7);
+    expect(projected.html).toContain('Jersey Cedar Ridge');
+    expect(projected.html).toContain('Trabaja el Gráfico A como se indica para cada talla.');
+    const visible = projected.html.replace(/<[^>]+>/g, ' ');
+    expect(visible).not.toContain('Cedar Ridge Pullover');
+    expect(visible).not.toContain('Work Chart A as follows for every size.');
 
     const chartHeadingIds = [...source.matchAll(/<h3 data-source-id="(src-\d+)">Chart A<\/h3>/g)]
       .map((match) => match[1]);
@@ -68,6 +70,55 @@ describe('EN→ES fidelity — dropped Chart A headings and policy/copyright', (
     for (const id of chartHeadingIds) {
       expect(projected.omittedIds).toContain(id);
     }
+    expect(projected.omittedIds).toContain(
+      [...source.matchAll(/data-source-id="(src-\d+)"[^>]*>Copyright/g)][0]?.[1]
+        ?? [...source.matchAll(/<p data-source-id="(src-\d+)">Copyright/g)][0]?.[1],
+    );
+  });
+
+  it('keeps a mostly translated document when the model drops every data-source-id', async () => {
+    const source = annotateSourceTopology(`<div>
+      <h2>Cedar Ridge Pullover</h2>
+      <p>Cast on 20 stitches and work in stockinette.</p>
+      <h3>Chart A</h3>
+      <p>Work Chart A as follows for every size.</p>
+      <p>Copyright © 2024 Cedar Ridge Designs. All rights reserved.</p>
+    </div>`);
+    const fakeModel = `<div>
+      <h2>Jersey Cedar Ridge</h2>
+      <p>Monta 20 puntos y trabaja en punto jersey.</p>
+      <p>Trabaja el Gráfico A como se indica para cada talla.</p>
+    </div>`;
+
+    const projected = projectTranslationOntoSource(source, fakeModel);
+    expect(projected.html).toContain('Jersey Cedar Ridge');
+    expect(projected.html).toContain('Monta 20 puntos y trabaja en punto jersey.');
+    expect(projected.html).not.toContain('Cast on 20 stitches and work in stockinette.');
+    expect(projected.html).not.toContain('Cedar Ridge Pullover');
+
+    const result = await runOmittedSegmentRetry({
+      html: projected.html,
+      annotatedSourceHtml: source,
+      omittedIds: projected.omittedIds,
+      remainingMs: 60_000,
+      language: 'Spanish',
+      missingSegmentRetry: async (segments) => new Map(segments.map((segment) => {
+        if (/Chart A/i.test(segment.sourceText)) return [segment.id, 'Gráfico A'];
+        if (/Copyright/i.test(segment.sourceText)) {
+          return [segment.id, '© 2024 Cedar Ridge Designs. Todos los derechos reservados.'];
+        }
+        if (/Cedar Ridge Pullover/i.test(segment.sourceText)) return [segment.id, 'Jersey Cedar Ridge'];
+        return [segment.id, segment.sourceText];
+      })),
+    });
+
+    expect(result.html).toContain('Jersey Cedar Ridge');
+    expect(result.html).toContain('Monta 20 puntos y trabaja en punto jersey.');
+    expect(result.html).toContain('Gráfico A');
+    expect(result.html).toMatch(/Todos los derechos reservados/);
+    const visible = result.html.replace(/<[^>]+>/g, ' ');
+    expect(visible).not.toMatch(/Cast on 20 stitches/);
+    expect(visible).not.toMatch(/All rights reserved/);
   });
 
   it('does not treat a short Chart A heading as present merely because another block mentions it', () => {
@@ -135,9 +186,26 @@ describe('EN→ES fidelity — dropped Chart A headings and policy/copyright', (
 });
 
 describe('EN→ES fidelity — lost repeat markers (*3D, 1R*)', () => {
-  it('does not turn *3D, 1R* into emphasis', () => {
-    const html = '<p data-o="*3D, 1R*">*3D, 1R*</p>';
-    expect(sanitizeMarkdownArtifactsInHtml(html)).toBe(html);
+  it('does not turn *3D, 1R* or *K2, p2* into emphasis', () => {
+    expect(sanitizeMarkdownArtifactsInHtml('<p data-o="*3D, 1R*">*3D, 1R*</p>'))
+      .toBe('<p data-o="*3D, 1R*">*3D, 1R*</p>');
+    expect(sanitizeMarkdownArtifactsInHtml('<p data-o="*K2, p2*">*K2, p2*</p>'))
+      .toBe('<p data-o="*K2, p2*">*K2, p2*</p>');
+  });
+
+  it('still cleans ordinary emphasis such as *muy importante*', () => {
+    expect(sanitizeMarkdownArtifactsInHtml('<p>*muy importante*</p>'))
+      .toBe('<p><em>muy importante</em></p>');
+    expect(sanitizeMarkdownArtifactsInHtml('<p>*read carefully*</p>'))
+      .toBe('<p><em>read carefully</em></p>');
+  });
+
+  it('restores a dropped marker once when the line is split by <strong>', () => {
+    const html = '<p data-seg="1" data-o="*3D, 1R*"><strong>3D</strong>, 1R</p>';
+    const restored = restoreRepeatMarkersInHtml(html);
+    const restoredVisible = restored.html.replace(/<[^>]+>/g, '');
+    expect(restoredVisible).toContain('*3D, 1R*');
+    expect(restoredVisible.match(/\*/g)?.length).toBe(2);
   });
 
   it('restores dropped asterisks from data-o and keeps them through finalize', () => {
@@ -165,6 +233,20 @@ describe('EN→ES fidelity — untranslated size-run instructions', () => {
     const finalized = finalizeTranslatedHtml(html, 'Spanish');
     expect(finalized.html).toContain('D (12) 6 (7) 8 pts');
     expect(finalized.reviewWarnings.filter((warning) => warning.code === 'UNTRANSLATED_ELEMENT')).toEqual([]);
+  });
+
+  it('does not flag yarn names, pattern IDs, needle sizes, or size labels as untranslated', () => {
+    const html = `<div>
+      <p data-seg="1" data-o="DROPS Nepal 0500">DROPS Nepal 0500</p>
+      <p data-seg="2" data-o="DROPS 272-48">DROPS 272-48</p>
+      <p data-seg="3" data-o="US 6 (4 mm)">US 6 (4 mm)</p>
+      <p data-seg="4" data-o="Size S">Size S</p>
+    </div>`;
+    expect(findUntranslatedAlignedElements(html, 'Spanish')).toEqual([]);
+    const finalized = finalizeTranslatedHtml(html, 'Spanish');
+    expect(finalized.reviewWarnings.filter((warning) => warning.code === 'UNTRANSLATED_ELEMENT')).toEqual([]);
+    expect(finalized.html).toContain('DROPS Nepal 0500');
+    expect(finalized.html).toContain('US 6 (4 mm)');
   });
 
   it('emits UNTRANSLATED_ELEMENT when a craft size-run line stays English', () => {

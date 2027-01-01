@@ -338,3 +338,26 @@ export function removePdfPageArtifacts(
     )
     .replace(/\n{3,}/g, '\n\n');
 }
+
+/**
+ * Keep the first copyright/policy line and drop later copies that were
+ * reconstructed from every page footer.
+ */
+export function dedupeRepeatedPolicyBlocks(html: string): string {
+  if (!html) return html;
+  const seen = new Set<string>();
+  return html.replace(
+    /<(h[1-4]|p|li)\b([^>]*)>([\s\S]*?)<\/\1>/gi,
+    (match, _tag: string, attrs: string, inner: string) => {
+      const original = dataOriginalFromAttributes(attrs);
+      const visible = stripHtmlTags(inner);
+      const text = original || visible;
+      if (!isLegalOrPolicyArtifactText(text) && !isLegalOrPolicyArtifactText(visible)) return match;
+      const key = normalizeArtifactText(text || visible);
+      if (!key) return match;
+      if (seen.has(key)) return '';
+      seen.add(key);
+      return match;
+    },
+  ).replace(/\n{3,}/g, '\n\n');
+}

@@ -368,25 +368,62 @@ export interface DocumentProjectionResult {
   omittedIds: string[];
 }
 
+/** When fewer than half the source ids match, or more than this many blocks
+ * are unmatched, keep the model's translated HTML instead of shipping an
+ * English source skeleton into one uncapped retry. */
+export const PROJECTION_OMITTED_FALLBACK_LIMIT = 30;
+
+const STITCH_OR_CRAFT_WORD = /\b(?:k2tog|p2tog|k3tog|ssk|ssp|cdd|s2kp|sk2p|kfb|pfb|sts?|rows?|rnds?|rds?|rep|tog|yo|sl|pm|sm|knit(?:ting)?|purl|cast|bind|stitch(?:es)?|repeat|round|rounds|work|slip|marker)\b/i;
+
+const STITCH_LETTER = /(?<![\p{L}\p{N}])[KP](?![\p{L}\p{N}])/u;
+
+const CHART_TITLE = /\b(?:chart|gr[aá]fico|diagramme|diagram)\b/i;
+
+const POLICY_OR_LEGAL = /\b(?:copyright|all rights reserved|unauthorized|reproduction|policy|terms of (?:use|service)|privacy|©)\b/i;
+
+/** True when a numeric line actually carries stitch abbreviations or craft words. */
+export function hasStitchAbbreviationOrCraftWord(sourceText: string): boolean {
+  return STITCH_OR_CRAFT_WORD.test(sourceText) || STITCH_LETTER.test(sourceText);
+}
+
+export function isChartTitleOrPolicyBlock(tagName: string, sourceText: string): boolean {
+  if (!sourceText.trim()) return false;
+  if (/^h[1-4]$/i.test(tagName)) return true;
+  if (CHART_TITLE.test(sourceText)) return true;
+  return POLICY_OR_LEGAL.test(sourceText);
+}
+
 /**
  * Headings, chart titles, legal/policy prose, and numeric stitch lines must
  * never ship as silent English copy-through — the omitted-segment retry needs
- * them. Short product names such as a yarn colour stay matched.
+ * them. Yarn names, pattern IDs, needle sizes, and size labels that are
+ * legitimately identical stay matched.
  */
 export function shouldRetryUntranslatedCopy(
   tagName: string,
   sourceText: string,
 ): boolean {
   if (!sourceText.trim()) return false;
-  if (/^h[1-4]$/i.test(tagName)) return true;
-  if (/\b(?:chart|gr[aá]fico|copyright|all rights reserved|unauthorized|reproduction|policy|terms of (?:use|service)|privacy|©)\b/i.test(sourceText)) {
-    return true;
-  }
-  if (/\d/.test(sourceText) && /[\p{L}]/u.test(sourceText)) return true;
-  if (/\b(?:knit|purl|cast|bind|row|rows|round|rounds|stitch|stitches|repeat|work|slip|yarn|marker|sleeve|neck|body)\b/i.test(sourceText)) {
+  if (isChartTitleOrPolicyBlock(tagName, sourceText)) return true;
+  if (/\d/.test(sourceText) && hasStitchAbbreviationOrCraftWord(sourceText)) return true;
+  if (/\b(?:knit|purl|cast|bind|row|rows|round|rounds|stitch|stitches|repeat|work|slip)\b/i.test(sourceText)) {
     return true;
   }
   return sourceText.length > 80;
+}
+
+function nodeIsOmitted(
+  sourceNode: TopologyNode,
+  translated: TopologyNode | undefined,
+): boolean {
+  if (sourceNode.isEmpty) return false;
+  const sourceText = decodePlainText(sourceNode.innerHtml);
+  const translatedText = translated ? decodePlainText(translated.innerHtml) : '';
+  if (!translated || !translatedText) return true;
+  return (
+    isUntranslatedSourceCopy(sourceText, translatedText)
+    && shouldRetryUntranslatedCopy(sourceNode.tagName, sourceText)
+  );
 }
 
 /**
@@ -395,9 +432,10 @@ export function shouldRetryUntranslatedCopy(
  * match by data-source-id or by data-o text. Unmatched content blocks stay as
  * source text so they can be re-translated instead of silently dropped.
  *
- * Always keeps the source skeleton — even when few ids match — so chart
- * headings, policy/copyright paragraphs, and other dropped blocks cannot
- * vanish just because the model rebuilt tables or charts.
+ * When the match rate is low or too many blocks are omitted (model stripped
+ * ids or rebuilt a chart/table), fall back to the translated HTML so the
+ * document is not replaced with English. Retry only omitted headings, chart
+ * titles, and policy blocks and insert those at their source position.
  */
 export function projectTranslationOntoSource(
   annotatedSourceHtml: string,
@@ -433,6 +471,22 @@ export function projectTranslationOntoSource(
     })
     .map(({ sourceNode }) => sourceNode.id);
 
+  const omittedAll = replacements
+    .filter(({ sourceNode, translated }) => nodeIsOmitted(sourceNode, translated))
+    .map(({ sourceNode }) => sourceNode);
+  const hitRate = matchedIds.length / annotatedSource.length;
+  const useFallback = hitRate < 0.5 || omittedAll.length > PROJECTION_OMITTED_FALLBACK_LIMIT;
+
+  if (useFallback) {
+    return {
+      html: restoreSourceHeadingLevels(annotatedSourceHtml, translatedHtml),
+      matchedIds,
+      omittedIds: omittedAll
+        .filter((node) => isChartTitleOrPolicyBlock(node.tagName, decodePlainText(node.innerHtml)))
+        .map((node) => node.id),
+    };
+  }
+
   let html = annotatedSourceHtml;
   for (const { sourceNode, translated } of [...replacements].sort(
     (a, b) => b.sourceNode.openingIndex - a.sourceNode.openingIndex,
@@ -453,20 +507,11 @@ export function projectTranslationOntoSource(
     html = `${html.slice(0, sourceNode.openingIndex)}${newOpen}${newInner}${html.slice(closeStart)}`;
   }
 
-  const omittedIds = replacements
-    .filter(({ sourceNode, translated }) => {
-      if (sourceNode.isEmpty) return false;
-      const sourceText = decodePlainText(sourceNode.innerHtml);
-      const translatedText = translated ? decodePlainText(translated.innerHtml) : '';
-      if (!translated || !translatedText) return true;
-      return (
-        isUntranslatedSourceCopy(sourceText, translatedText)
-        && shouldRetryUntranslatedCopy(sourceNode.tagName, sourceText)
-      );
-    })
-    .map(({ sourceNode }) => sourceNode.id);
-
-  return { html, matchedIds, omittedIds };
+  return {
+    html,
+    matchedIds,
+    omittedIds: omittedAll.map((node) => node.id),
+  };
 }
 
 export function findOmittedContentNodes(
@@ -506,16 +551,53 @@ export function applyInnerHtmlBySourceId(
     const sourceNode = sourceNodes[index];
     const inner = innerHtmlById.get(sourceNode.id);
     if (inner === undefined || presentIds.has(sourceNode.id)) continue;
-    const markup = `${openingWithAlignment(sourceNode.openingTag, undefined, decodePlainText(sourceNode.innerHtml))}${escapeHtmlText(inner)}</${sourceNode.tagName}>`;
+    const sourceText = decodePlainText(sourceNode.innerHtml);
+    const markup = `${openingWithAlignment(sourceNode.openingTag, undefined, sourceText)}${escapeHtmlText(inner)}</${sourceNode.tagName}>`;
+    const workingNodes = parseTopology(working).nodes;
+    const copyThrough = workingNodes.find((node) => (
+      decodePlainText(node.innerHtml) === sourceText
+      && (!isAnnotatedId(node.id) || node.id === sourceNode.id)
+    ));
+    if (copyThrough && isUntranslatedSourceCopy(sourceText, decodePlainText(copyThrough.innerHtml))) {
+      const closeStart = elementCloseStart(copyThrough);
+      const newOpen = isAnnotatedId(copyThrough.id)
+        ? copyThrough.openingTag
+        : upsertAttribute(copyThrough.openingTag, 'data-source-id', sourceNode.id);
+      working = `${working.slice(0, copyThrough.openingIndex)}${newOpen}${escapeHtmlText(inner)}${working.slice(closeStart)}`;
+      presentIds.add(sourceNode.id);
+      continue;
+    }
     let at = -1;
     for (let previous = index - 1; previous >= 0; previous -= 1) {
-      const previousTranslated = parseTopology(working).nodes.find((node) => node.id === sourceNodes[previous].id);
+      const previousSource = sourceNodes[previous];
+      const previousTranslated = workingNodes.find((node) => node.id === previousSource.id)
+        ?? workingNodes.find((node) => {
+          const dataO = decodePlainText(readAttribute(node.openingTag, 'data-o') ?? '');
+          const visible = decodePlainText(node.innerHtml);
+          const previousText = decodePlainText(previousSource.innerHtml);
+          return Boolean(previousText) && (dataO === previousText || visible === previousText);
+        });
       if (!previousTranslated) continue;
       at = elementCloseStart(previousTranslated) + findClosingTag(working, elementCloseStart(previousTranslated), previousTranslated.tagName).length;
       break;
     }
     if (at < 0) {
-      const first = parseTopology(working).nodes[0];
+      for (let next = index + 1; next < sourceNodes.length; next += 1) {
+        const nextSource = sourceNodes[next];
+        const nextTranslated = workingNodes.find((node) => node.id === nextSource.id)
+          ?? workingNodes.find((node) => {
+            const dataO = decodePlainText(readAttribute(node.openingTag, 'data-o') ?? '');
+            const visible = decodePlainText(node.innerHtml);
+            const nextText = decodePlainText(nextSource.innerHtml);
+            return Boolean(nextText) && (dataO === nextText || visible === nextText);
+          });
+        if (!nextTranslated) continue;
+        at = nextTranslated.openingIndex;
+        break;
+      }
+    }
+    if (at < 0) {
+      const first = workingNodes[0];
       at = first ? first.openingIndex : working.length;
     }
     insertions.push({ at, markup });

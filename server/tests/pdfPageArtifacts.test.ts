@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildPdfPageArtifactInstruction,
+  dedupeRepeatedPolicyBlocks,
   detectPdfPageArtifactsFromPages,
   isLegalOrPolicyArtifactText,
   removePdfPageArtifacts,
@@ -110,5 +111,18 @@ describe('PDF page artifact filtering', () => {
     );
     expect(cleaned).toContain('All rights reserved');
     expect(cleaned).not.toContain('#SampleTop');
+  });
+
+  it('keeps the first repeated copyright/policy footer and drops later copies', () => {
+    const policy = 'Copyright © 2024 Example Designs. All rights reserved.';
+    const html = `<div>
+      <p data-o="${policy}">${policy}</p>
+      <p>Trabaja el cuerpo.</p>
+      <p data-o="${policy}">${policy}</p>
+      <p data-o="${policy}">${policy}</p>
+    </div>`;
+    const deduped = dedupeRepeatedPolicyBlocks(html);
+    expect(deduped.match(/<p\b[^>]*>Copyright/g)).toHaveLength(1);
+    expect(deduped).toContain('Trabaja el cuerpo.');
   });
 });

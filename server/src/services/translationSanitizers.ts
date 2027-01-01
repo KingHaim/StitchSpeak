@@ -5,20 +5,24 @@ function mapVisibleText(html: string, transform: (text: string) => string): stri
     .join('');
 }
 
+const KNITTING_REPEAT_TOKEN = /^(?:(?:k|p|yo|sl|ssk|ssp|cdd|st|sts|d|r|h|end|env|m|pt|pts|k2tog|p2tog|tog)\d*|\d+(?:k|p|d|r|h|m|st|sts|pt|pts)?)$/i;
+
 function isKnittingRepeatAsteriskPair(inner: string): boolean {
-  const trimmed = inner.trim().toLocaleLowerCase();
-  if (trimmed === 'to' || trimmed === 'à' || trimmed === 'a') return true;
-  if (/\b(?:repeat|répéter|rep|rép|repetir)\b/i.test(inner)) return true;
-  // Compact stitch runs such as *3D, 1R* or *K2, yo* — digits/abbreviations,
-  // not prose emphasis.
-  if (/\d/.test(inner)) return true;
-  if (
-    /(?:^|[\s,;/])(?:k|p|yo|sl|ssk|cdd|sts?|d|r|h|end|env|m|pto?s?)\d*/i.test(inner)
-    && inner.length <= 48
-  ) {
-    return true;
+  const trimmed = inner.trim();
+  const lower = trimmed.toLocaleLowerCase();
+  if (lower === 'to' || lower === 'à' || lower === 'a') return true;
+  if (/\b(?:repeat|répéter|rep|rép|repetir)\b/i.test(trimmed)) return true;
+  if (!trimmed || trimmed.length > 48) return false;
+
+  const tokens = trimmed.split(/[\s,;/]+/).filter(Boolean);
+  if (tokens.length === 0) return false;
+  let abbrevCount = 0;
+  for (const token of tokens) {
+    if (!KNITTING_REPEAT_TOKEN.test(token)) return false;
+    if (!/^\d+$/.test(token)) abbrevCount += 1;
   }
-  return false;
+  const hasDigit = /\d/.test(trimmed);
+  return hasDigit || abbrevCount >= 2;
 }
 
 function sanitizeMarkdownText(text: string): string {
@@ -43,27 +47,67 @@ function countAsterisks(value: string): number {
   return (value.match(/\*/g) ?? []).length;
 }
 
-function restorePairedAsterisksFromSource(source: string, translated: string): string {
-  let next = translated
+function wrapVisibleOccurrence(html: string, inner: string, occurrence: number): string {
+  const map: number[] = [];
+  let visible = '';
+  for (let index = 0; index < html.length; index += 1) {
+    if (html[index] === '<') {
+      const close = html.indexOf('>', index);
+      if (close < 0) break;
+      index = close;
+      continue;
+    }
+    map.push(index);
+    visible += html[index];
+  }
+  let seen = 0;
+  let from = 0;
+  while (from <= visible.length) {
+    const at = visible.indexOf(inner, from);
+    if (at < 0) return html;
+    if (seen === occurrence) {
+      if (at + inner.length - 1 >= map.length) return html;
+      const startHtml = map[at];
+      const endHtml = map[at + inner.length - 1] + 1;
+      const before = html.slice(0, startHtml);
+      const span = html.slice(startHtml, endHtml);
+      const after = html.slice(endHtml);
+      if (before.endsWith('*') && after.startsWith('*')) return html;
+      return `${before}*${span}*${after}`;
+    }
+    seen += 1;
+    from = at + inner.length;
+  }
+  return html;
+}
+
+function restorePairedAsterisksFromSource(source: string, translatedHtml: string): string {
+  let next = translatedHtml
     .replace(/répéter de à/gi, 'répéter de * à *')
     .replace(/repetir de a(?!\s*\*)/gi, 'repetir de * a *');
-  if (countAsterisks(next) >= countAsterisks(source)) return next;
+  const visible = () => next.replace(/<[^>]+>/g, '');
+  if (countAsterisks(visible()) >= countAsterisks(source)) return next;
 
+  const occurrenceByInner = new Map<string, number>();
   for (const match of source.matchAll(/(?<!\*)\*([^*\n]+)\*(?!\*)/g)) {
     const inner = match[1].trim();
     if (!inner || !isKnittingRepeatAsteriskPair(inner)) continue;
-    if (next.includes(`*${inner}*`)) continue;
-    if (next.includes(inner)) {
-      next = next.replace(inner, `*${inner}*`);
-      continue;
+    const occurrence = occurrenceByInner.get(inner) ?? 0;
+    occurrenceByInner.set(inner, occurrence + 1);
+    const currentVisible = visible();
+    if (currentVisible.includes(`*${inner}*`)) {
+      const already = [...currentVisible.matchAll(new RegExp(`\\*${inner.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\*`, 'g'))];
+      if (already.length > occurrence) continue;
     }
+    next = wrapVisibleOccurrence(next, inner, occurrence);
+    if (visible().includes(`*${inner}*`)) continue;
     // Model may have localized stitch letters inside the run (*3D, 1R*).
     const loose = inner
       .replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
       .replace(/[KPD]/gi, '[\\p{L}]');
-    const looseMatch = next.match(new RegExp(loose, 'u'));
-    if (looseMatch && !next.includes(`*${looseMatch[0]}*`)) {
-      next = next.replace(looseMatch[0], `*${looseMatch[0]}*`);
+    const looseMatch = visible().match(new RegExp(loose, 'u'));
+    if (looseMatch && !visible().includes(`*${looseMatch[0]}*`)) {
+      next = wrapVisibleOccurrence(next, looseMatch[0], 0);
     }
   }
   return next;
@@ -90,17 +134,7 @@ export function restoreRepeatMarkersInHtml(html: string): RepeatMarkerRestoreRes
       const source = decodeEntities(dataO);
       if (!source.includes('*')) return full;
 
-      const parts = inner.split(/(<[^>]*>)/);
-      let changed = false;
-      for (let index = 0; index < parts.length; index += 1) {
-        if (parts[index].startsWith('<')) continue;
-        const restored = restorePairedAsterisksFromSource(source, parts[index]);
-        if (restored !== parts[index]) {
-          parts[index] = restored;
-          changed = true;
-        }
-      }
-      const restoredInner = parts.join('');
+      const restoredInner = restorePairedAsterisksFromSource(source, inner);
       const visible = restoredInner.replace(/<[^>]+>/g, '');
       if (countAsterisks(visible) < countAsterisks(source)) {
         warnings.push({
@@ -108,7 +142,7 @@ export function restoreRepeatMarkersInHtml(html: string): RepeatMarkerRestoreRes
           message: `A knitting-repeat asterisk marker is missing versus the source ("${source.length > 60 ? `${source.slice(0, 57)}…` : source}"); review * † § # and bracket markers.`,
         });
       }
-      return changed || restoredInner !== inner
+      return restoredInner !== inner
         ? `<${tag}${attrs}>${restoredInner}</${tag}>`
         : full;
     },

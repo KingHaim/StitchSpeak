@@ -545,6 +545,11 @@ const MEASUREMENT_UNIT_WORDS = new Set([
   'cm', 'mm', 'm', 'in', 'inch', 'inches', 'g', 'kg', 'oz', 'yd', 'yds', 'yard', 'yards', 'pts', 'pt',
 ]);
 
+function hasStitchAbbreviationOrCraftWord(text: string): boolean {
+  return /\b(?:k2tog|p2tog|k3tog|ssk|ssp|cdd|sts?|rows?|rnds?|rds?|rep|tog|yo|sl|knit(?:ting)?|purl|cast|bind|stitch(?:es)?|repeat|round|rounds)\b/i.test(text)
+    || /(?<![\p{L}\p{N}])[KP](?![\p{L}\p{N}])/u.test(text);
+}
+
 function isNumericHeavyInstruction(text: string): boolean {
   if (!/\d/.test(text)) return false;
   const letters = text.match(/[\p{L}]+/gu) ?? [];
@@ -554,6 +559,9 @@ function isNumericHeavyInstruction(text: string): boolean {
   if (letters.length > 0 && letters.every((word) => MEASUREMENT_UNIT_WORDS.has(word.toLocaleLowerCase()))) {
     return false;
   }
+  // Yarn names, pattern IDs, and needle sizes may be mostly numbers but are
+  // not stitch instructions unless they carry a craft abbreviation.
+  if (!hasStitchAbbreviationOrCraftWord(text)) return false;
   return letters.length <= Math.max(6, digits.length + 2);
 }
 
@@ -609,7 +617,7 @@ export function findUntranslatedAlignedElements(
     const looksCraft = isNumericHeavyInstruction(segment.sourceText)
       || /\b(?:chart|copyright|policy|knit(?:ting)?|purl|cast|bind|row|rows|round|rounds|stitch(?:es)?|repeat|work|continue|lace|panel)\b/i.test(segment.sourceText)
       || /(?<![\p{L}\p{N}])[KP](?![\p{L}\p{N}])/u.test(segment.sourceText)
-      || segment.sourceText.length > 80;
+      || (segment.sourceText.length > 80 && !/^\s*(?:DROPS|US\b)/i.test(segment.sourceText));
     if (!looksCraft) continue;
     warnings.push({
       code: 'UNTRANSLATED_ELEMENT',

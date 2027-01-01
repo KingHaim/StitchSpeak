@@ -4,6 +4,7 @@ import { extractImages, buildImageCatalog, replaceImageMarkers } from './pdfImag
 import { extractTypographyHints, buildTypographyCatalog } from './pdfTypography.js';
 import {
   buildPdfPageArtifactInstruction,
+  dedupeRepeatedPolicyBlocks,
   detectPdfPageArtifacts,
   removePdfPageArtifacts,
 } from './pdfPageArtifacts.js';
@@ -2237,6 +2238,10 @@ export const OMITTED_SEGMENT_MIN_DEADLINE_MS = 20_000;
  */
 export const OMITTED_SEGMENT_DEADLINE_TAIL_MS = 10_000;
 
+/** Cap each omitted-segment flash call so a rebuilt document cannot send
+ * hundreds of source blocks in one request. */
+export const OMITTED_SEGMENT_RETRY_CHUNK = 30;
+
 const omittedSegmentRepairSchema = {
   type: Type.OBJECT,
   properties: {
@@ -2332,11 +2337,23 @@ export async function runOmittedSegmentRetry(options: {
 
   if (omittedNodes.length === 0) return { html: options.html, warnings: [] };
 
+  const insertSourceLeftovers = (html: string, ids: readonly string[]): string => {
+    const leftovers = new Map(
+      ids
+        .map((id) => [id, sourceById.get(id) ?? ''] as const)
+        .filter(([, text]) => text),
+    );
+    return applyInnerHtmlBySourceId(html, leftovers, options.annotatedSourceHtml);
+  };
+
   if (options.remainingMs < OMITTED_SEGMENT_MIN_DEADLINE_MS) {
     console.warn(
       `[gemini] skipping omitted-segment repair: ~${Math.max(0, Math.round(options.remainingMs / 1000))}s of deadline budget left.`,
     );
-    return { html: options.html, warnings: warningsFor(leftoverIds()) };
+    return {
+      html: insertSourceLeftovers(options.html, leftoverIds()),
+      warnings: warningsFor(leftoverIds()),
+    };
   }
 
   const retrySignal = Number.isFinite(options.remainingMs)
@@ -2349,20 +2366,28 @@ export async function runOmittedSegmentRetry(options: {
   try {
     const retry = options.missingSegmentRetry
       ?? createOmittedSegmentRetry(options.language, options.sourceLanguage, retrySignal);
-    const translations = await retry(omittedNodes, retrySignal);
     const accepted = new Map<string, string>();
-    for (const segment of omittedNodes) {
-      const text = translations.get(segment.id)?.trim() ?? '';
-      if (!text || isUntranslatedSourceCopy(segment.sourceText, text)) continue;
-      accepted.set(segment.id, text);
+    for (let offset = 0; offset < omittedNodes.length; offset += OMITTED_SEGMENT_RETRY_CHUNK) {
+      const chunk = omittedNodes.slice(offset, offset + OMITTED_SEGMENT_RETRY_CHUNK);
+      const translations = await retry(chunk, retrySignal);
+      for (const segment of chunk) {
+        const text = translations.get(segment.id)?.trim() ?? '';
+        if (!text || isUntranslatedSourceCopy(segment.sourceText, text)) continue;
+        accepted.set(segment.id, text);
+      }
     }
+    const leftover = omittedNodes.filter((segment) => !accepted.has(segment.id)).map((segment) => segment.id);
+    const withAccepted = applyInnerHtmlBySourceId(options.html, accepted, options.annotatedSourceHtml);
     return {
-      html: applyInnerHtmlBySourceId(options.html, accepted, options.annotatedSourceHtml),
-      warnings: warningsFor(omittedNodes.filter((segment) => !accepted.has(segment.id)).map((segment) => segment.id)),
+      html: insertSourceLeftovers(withAccepted, leftover),
+      warnings: warningsFor(leftover),
     };
   } catch (err) {
     console.warn('[gemini] omitted-segment repair skipped:', err);
-    return { html: options.html, warnings: warningsFor(leftoverIds()) };
+    return {
+      html: insertSourceLeftovers(options.html, leftoverIds()),
+      warnings: warningsFor(leftoverIds()),
+    };
   }
 }
 
@@ -2544,7 +2569,9 @@ async function translatePdf(
     sourceLanguage,
     signal,
   );
-  const withoutPageArtifacts = removePdfPageArtifacts(repairedCover.html, pageArtifacts);
+  const withoutPageArtifacts = dedupeRepeatedPolicyBlocks(
+    removePdfPageArtifacts(repairedCover.html, pageArtifacts),
+  );
   const repairedBody = await verifyAndRepairUntranslatedBlocks(
     withoutPageArtifacts,
     language,

@@ -21,8 +21,9 @@ describe('translation output sanitizers', () => {
   });
 
   it('keeps knitting repeat asterisks instead of turning them into emphasis', () => {
-    const html = '<p>répéter de * à *; * k2tog, yo; repeat from *; *3D, 1R*</p>';
+    const html = '<p>répéter de * à *; * k2tog, yo; repeat from *; *3D, 1R*; *K2, p2*</p>';
     expect(sanitizeMarkdownArtifactsInHtml(html)).toBe(html);
+    expect(sanitizeMarkdownArtifactsInHtml('<p>*muy importante*</p>')).toBe('<p><em>muy importante</em></p>');
   });
 
   it('restores dropped French repeat asterisks', () => {

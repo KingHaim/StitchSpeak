@@ -123,7 +123,7 @@ describe('translation topology', () => {
     expect(auditTranslatedTopology(source, repaired).some((warning) => warning.code === 'MISSING_ELEMENT')).toBe(false);
   });
 
-  it('always keeps the source skeleton even when fewer than half the ids match', () => {
+  it('falls back to translated HTML when fewer than half the ids match', () => {
     const source = annotateSourceTopology(`<div>
       <h3>Chart A</h3><h3>Chart A</h3><h3>Chart A</h3>
       <p>One</p><p>Two</p><p>Three</p>
@@ -132,10 +132,11 @@ describe('translation topology', () => {
     const translated = '<div><p data-source-id="src-4">Uno</p></div>';
     const projected = projectTranslationOntoSource(source, translated);
 
-    expect(projected.html).toContain('Chart A');
-    expect(projected.html).toMatch(/All rights reserved/);
-    expect(projected.html.match(/<h3\b[^>]*>Chart A<\/h3>/g)?.length).toBe(3);
-    expect(projected.omittedIds.length).toBeGreaterThan(3);
+    expect(projected.html).toContain('Uno');
+    expect(projected.html).not.toContain('>One<');
+    expect(projected.html).not.toContain('>Two<');
+    expect(projected.omittedIds).toEqual(expect.arrayContaining(['src-1', 'src-2', 'src-3']));
+    expect(projected.omittedIds.some((id) => id === 'src-5' || id === 'src-6')).toBe(false);
   });
 
   it('does not treat identical English copy-through as a present translation', () => {
