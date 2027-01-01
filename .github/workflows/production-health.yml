@@ -26,17 +26,25 @@ jobs:
         run: |
           set -uo pipefail
           report_file="$RUNNER_TEMP/health-report.md"
+          fingerprint_file="$RUNNER_TEMP/health-fingerprint.txt"
           : > "$report_file"
+          : > "$fingerprint_file"
           failed=0
 
           check() {
             local name="$1"
             local url="$2"
-            local response code body
-            response=$(curl --silent --show-error --max-time 20 --retry 2 --retry-delay 5 \
-              --write-out $'\n%{http_code}' "$url" 2>&1 || true)
-            code="${response##*$'\n'}"
-            body="${response%$'\n'*}"
+            local body_file code body
+            body_file=$(mktemp)
+            code=$(curl --silent --show-error --max-time 20 --retry 2 --retry-delay 5 \
+              --output "$body_file" --write-out '%{http_code}' "$url" 2>"$RUNNER_TEMP/curl-error.txt" || true)
+            body=$(cat "$body_file")
+            rm -f "$body_file"
+            if [[ ! "$code" =~ ^[0-9]{3}$ ]]; then
+              code="000"
+              body=$(cat "$RUNNER_TEMP/curl-error.txt" 2>/dev/null || true)
+            fi
+            printf '%s %s %s\n' "$name" "$code" "$body" >> "$fingerprint_file"
             if [[ "$code" =~ ^2[0-9][0-9]$ ]]; then
               printf -- '- ✅ %s (`%s`)\n' "$name" "$code" >> "$report_file"
             else
@@ -64,6 +72,8 @@ jobs:
             echo 'healthy=false' >> "$GITHUB_OUTPUT"
           fi
           echo "report_file=$report_file" >> "$GITHUB_OUTPUT"
+          fingerprint=$(sha256sum "$fingerprint_file" | awk '{print $1}')
+          echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
 
       - name: Open or update production alert
         if: steps.health.outputs.healthy != 'true'
@@ -73,16 +83,25 @@ jobs:
         run: |
           issue=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open \
             --search "$ALERT_TITLE in:title" --json number --jq '.[0].number // empty')
+          fingerprint="${{ steps.health.outputs.fingerprint }}"
           {
             echo 'Automated production health check failed.'
             echo
             cat "${{ steps.health.outputs.report_file }}"
             echo
+            echo "Fingerprint: \`$fingerprint\`"
+            echo
             echo "Workflow: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           } > "$RUNNER_TEMP/alert-body.md"
 
           if [[ -n "$issue" ]]; then
-            gh issue comment "$issue" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/alert-body.md"
+            previous=$(gh issue view "$issue" --repo "$GITHUB_REPOSITORY" --json body --jq '.body // empty')
+            if printf '%s' "$previous" | grep -Fq "Fingerprint: \`$fingerprint\`"; then
+              echo "Alert issue #$issue already records this failure fingerprint; skipping duplicate comment."
+            else
+              gh issue edit "$issue" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/alert-body.md"
+              gh issue comment "$issue" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/alert-body.md"
+            fi
           else
             gh issue create --repo "$GITHUB_REPOSITORY" --title "$ALERT_TITLE" \
               --assignee "${GITHUB_REPOSITORY_OWNER}" --body-file "$RUNNER_TEMP/alert-body.md"

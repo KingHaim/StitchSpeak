@@ -10,6 +10,7 @@ import {
   saveUnappliedOrder,
 } from '../services/creditStore.js';
 import { getCreditPack } from '../services/pricing.js';
+import { isStitchSpeakCreditOrder } from '../services/paymentReconcile.js';
 import { orderPaymentCoversDiscountedTotal } from '../services/paymentValidation.js';
 import {
   getLemonSqueezyVariantId,
@@ -40,6 +41,7 @@ export interface LemonSqueezyWebhookPayload {
       refunded_amount?: unknown;
       first_order_item?: {
         variant_id?: unknown;
+        product_name?: unknown;
       };
     };
   };
@@ -162,6 +164,22 @@ router.post(
         return;
       }
 
+      const refundVariantId = numberFromUnknown(attrs?.first_order_item?.variant_id);
+      const refundPackId = typeof event.meta?.custom_data?.packId === 'string'
+        ? event.meta.custom_data.packId
+        : '';
+      if (
+        (refundVariantId != null || refundPackId) &&
+        !isStitchSpeakCreditOrder({ packId: refundPackId, variantId: refundVariantId, payload: event })
+      ) {
+        console.log('[lemon-squeezy/webhook] Ignoring refund for unrelated store product', {
+          orderId,
+          variantId: refundVariantId,
+        });
+        res.json({ received: true, ignored: true });
+        return;
+      }
+
       const refundEventId = `${eventName}:${orderId}:${Math.round(refundedAmount)}`;
       const result = applyOrderRefund(refundEventId, orderId, refundedAmount);
       if (!result.applied && result.reason === 'unknown_order') {
@@ -224,6 +242,16 @@ router.post(
     };
 
     try {
+      if (!isStitchSpeakCreditOrder({ packId, variantId, payload: event })) {
+        console.log('[lemon-squeezy/webhook] Ignoring order for unrelated store product', {
+          orderId,
+          packId,
+          variantId,
+        });
+        res.json({ received: true, ignored: true });
+        return;
+      }
+
       if (status === 'pending' || status === 'unpaid') {
         // Lemon Squeezy has no later order_paid event. Ack'ing pending with
         // 2xx would stop retries and lose the payment when it later settles.

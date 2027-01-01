@@ -6,6 +6,7 @@ import {
   getUnappliedOrder,
   hasPaymentOrder,
   isCreditAccountDeleted,
+  isPaymentOrderDismissed,
   listPaymentOrderIds,
   listUnappliedOrders,
   recordPurchaseAndGrantCredits,
@@ -32,6 +33,10 @@ interface StoredWebhookPayload {
       subtotal?: unknown;
       total?: unknown;
       discount_total?: unknown;
+      first_order_item?: {
+        variant_id?: unknown;
+        product_name?: unknown;
+      };
     };
   };
 }
@@ -39,6 +44,88 @@ interface StoredWebhookPayload {
 function numberFromUnknown(value: unknown): number | null {
   const n = typeof value === 'number' ? value : Number(value);
   return Number.isFinite(n) ? n : null;
+}
+
+function configuredCreditVariantId(): number | null {
+  return numberFromUnknown(process.env.LEMON_SQUEEZY_VARIANT_ID);
+}
+
+function payloadPackId(payload: StoredWebhookPayload): string {
+  return typeof payload.meta?.custom_data?.packId === 'string' ? payload.meta.custom_data.packId : '';
+}
+
+function payloadVariantId(payload: StoredWebhookPayload): number | null {
+  return numberFromUnknown(payload.data?.attributes?.first_order_item?.variant_id);
+}
+
+function payloadProductName(payload: StoredWebhookPayload): string {
+  const name = payload.data?.attributes?.first_order_item?.product_name;
+  return typeof name === 'string' ? name : '';
+}
+
+/**
+ * True when a Lemon Squeezy order belongs to StitchSpeak credit checkout.
+ * Other products on the same store (and their refunds) must not enter the
+ * unapplied-order ledger or keep /health/payments red.
+ */
+export function isStitchSpeakCreditOrder(input: {
+  packId?: string | null;
+  variantId?: number | null;
+  payload?: unknown;
+}): boolean {
+  const payload = (input.payload ?? {}) as StoredWebhookPayload;
+  const packId = (typeof input.packId === 'string' && input.packId) || payloadPackId(payload);
+  if (packId && getCreditPack(packId)) return true;
+  const productName = payloadProductName(payload);
+  if (productName && !/stitchspeak/i.test(productName)) return false;
+  const variantId = input.variantId ?? payloadVariantId(payload);
+  const expected = configuredCreditVariantId();
+  return expected != null && variantId === expected;
+}
+
+export function parseStoredWebhookPayload(payloadJson: string): StoredWebhookPayload {
+  try {
+    return JSON.parse(payloadJson) as StoredWebhookPayload;
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * True when stored checkout data positively identifies another store product.
+ * Empty or incomplete StitchSpeak payloads stay unresolved so a real paid
+ * credit order is never auto-dismissed.
+ */
+export function isUnrelatedStoreOrder(input: {
+  packId?: string | null;
+  variantId?: number | null;
+  payload?: unknown;
+}): boolean {
+  const payload = (input.payload ?? {}) as StoredWebhookPayload;
+  const packId = (typeof input.packId === 'string' && input.packId) || payloadPackId(payload);
+  if (packId && getCreditPack(packId)) return false;
+  const productName = payloadProductName(payload);
+  if (productName && !/stitchspeak/i.test(productName)) return true;
+  const variantId = input.variantId ?? payloadVariantId(payload);
+  const expected = configuredCreditVariantId();
+  return expected != null && variantId != null && variantId !== expected;
+}
+
+/**
+ * Drop leftover unapplied rows that are not StitchSpeak credit purchases.
+ * Used at startup so a previous store-wide webhook delivery cannot keep
+ * production health red after the ignore rule ships.
+ */
+export function dismissUnrelatedStoreOrders(dismissedBy = 'system:unrelated-store-order'): number {
+  let dismissed = 0;
+  for (const row of listUnappliedOrders()) {
+    if (hasPaymentOrder(row.orderId) || isPaymentOrderDismissed(row.orderId)) continue;
+    const payload = parseStoredWebhookPayload(row.payloadJson);
+    if (!isUnrelatedStoreOrder({ packId: row.packId, payload })) continue;
+    dismissPaymentOrder(row.orderId, dismissedBy);
+    dismissed += 1;
+  }
+  return dismissed;
 }
 
 export function applyUnappliedOrder(orderId: string): {
