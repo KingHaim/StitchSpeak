@@ -5,7 +5,9 @@ function mapVisibleText(html: string, transform: (text: string) => string): stri
     .join('');
 }
 
-const KNITTING_REPEAT_TOKEN = /^(?:(?:k|p|yo|sl|ssk|ssp|cdd|st|sts|d|r|h|end|env|m|pt|pts|k2tog|p2tog|tog)\d*|\d+(?:k|p|d|r|h|m|st|sts|pt|pts)?)$/i;
+const KNITTING_REPEAT_TOKEN = /^(?:(?:k|p|yo|sl|ssk|ssp|cdd|st|sts|d|r|h|end|env|m|pt|pts|k2tog|p2tog|tog|m1[lr]?|kfb|pfb|tbl|psso|skpo)\d*|\d+(?:k|p|d|r|h|m|st|sts|pt|pts)?)$/i;
+
+const SINGLE_KNITTING_REPEAT_TOKEN = /^(?:m1[lr]?|kfb|pfb|tbl|psso|skpo|ssk|ssp|cdd|k2tog|p2tog|yo)$/i;
 
 function isKnittingRepeatAsteriskPair(inner: string): boolean {
   const trimmed = inner.trim();
@@ -21,8 +23,9 @@ function isKnittingRepeatAsteriskPair(inner: string): boolean {
     if (!KNITTING_REPEAT_TOKEN.test(token)) return false;
     if (!/^\d+$/.test(token)) abbrevCount += 1;
   }
-  const hasDigit = /\d/.test(trimmed);
-  return hasDigit || abbrevCount >= 2;
+  if (/\d/.test(trimmed)) return true;
+  if (abbrevCount >= 2) return true;
+  return tokens.length === 1 && SINGLE_KNITTING_REPEAT_TOKEN.test(tokens[0]);
 }
 
 function sanitizeMarkdownText(text: string): string {

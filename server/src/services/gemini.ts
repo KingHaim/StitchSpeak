@@ -16,6 +16,7 @@ import {
   auditTranslatedTopology,
   isUntranslatedSourceCopy,
   projectTranslationOntoSource,
+  selectContentFallbackInsertIds,
   sourceBlockTextById,
   type TranslationTopologyWarning,
 } from './translationTopology.js';
@@ -2326,7 +2327,14 @@ export async function runOmittedSegmentRetry(options: {
   sourceLanguage?: string;
   signal?: AbortSignal;
   missingSegmentRetry?: MissingSegmentRetryFn;
+  /**
+   * When true (content-fallback projection), only insert English leftovers for
+   * blocks that are still missing by translated-HTML presence rules. Present
+   * headings/chart titles/policy lines are warn-only.
+   */
+  contentFallback?: boolean;
 }): Promise<{ html: string; warnings: TranslationTopologyWarning[] }> {
+  const contentFallback = options.contentFallback === true;
   const sourceById = sourceBlockTextById(options.annotatedSourceHtml);
   const omittedNodes = options.omittedIds
     .map((id) => ({ id, sourceText: sourceById.get(id) ?? '' }))
@@ -2338,8 +2346,11 @@ export async function runOmittedSegmentRetry(options: {
   if (omittedNodes.length === 0) return { html: options.html, warnings: [] };
 
   const insertSourceLeftovers = (html: string, ids: readonly string[]): string => {
+    const insertIds = contentFallback
+      ? selectContentFallbackInsertIds(options.annotatedSourceHtml, html, ids)
+      : ids;
     const leftovers = new Map(
-      ids
+      insertIds
         .map((id) => [id, sourceById.get(id) ?? ''] as const)
         .filter(([, text]) => text),
     );
@@ -2826,6 +2837,7 @@ async function translateDocumentHtml(
       ? Number.POSITIVE_INFINITY
       : options.deadlineAt - Date.now(),
     language,
+    contentFallback: projected.contentFallback === true,
     ...(sourceLanguage ? { sourceLanguage } : {}),
     ...(signal ? { signal } : {}),
     ...(options.missingSegmentRetry ? { missingSegmentRetry: options.missingSegmentRetry } : {}),

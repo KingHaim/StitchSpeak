@@ -20,6 +20,7 @@ import {
 import {
   annotateSourceTopology,
   auditTranslatedTopology,
+  isChartTitleOrPolicyBlock,
   projectTranslationOntoSource,
   translatedContainsSourceText,
 } from '../src/services/translationTopology';
@@ -91,10 +92,14 @@ describe('EN→ES fidelity — dropped Chart A headings and policy/copyright', (
     </div>`;
 
     const projected = projectTranslationOntoSource(source, fakeModel);
+    expect(projected.contentFallback).toBe(true);
     expect(projected.html).toContain('Jersey Cedar Ridge');
     expect(projected.html).toContain('Monta 20 puntos y trabaja en punto jersey.');
     expect(projected.html).not.toContain('Cast on 20 stitches and work in stockinette.');
     expect(projected.html).not.toContain('Cedar Ridge Pullover');
+    expect(projected.omittedIds.some((id) => /Chart A/i.test(
+      source.match(new RegExp(`data-source-id="${id}"[^>]*>([^<]*)`))?.[1] ?? '',
+    ))).toBe(true);
 
     const result = await runOmittedSegmentRetry({
       html: projected.html,
@@ -102,6 +107,7 @@ describe('EN→ES fidelity — dropped Chart A headings and policy/copyright', (
       omittedIds: projected.omittedIds,
       remainingMs: 60_000,
       language: 'Spanish',
+      contentFallback: projected.contentFallback === true,
       missingSegmentRetry: async (segments) => new Map(segments.map((segment) => {
         if (/Chart A/i.test(segment.sourceText)) return [segment.id, 'Gráfico A'];
         if (/Copyright/i.test(segment.sourceText)) {
@@ -119,6 +125,128 @@ describe('EN→ES fidelity — dropped Chart A headings and policy/copyright', (
     const visible = result.html.replace(/<[^>]+>/g, ' ');
     expect(visible).not.toMatch(/Cast on 20 stitches/);
     expect(visible).not.toMatch(/All rights reserved/);
+  });
+
+  it('does not treat instructional Work Chart A prose as a chart title', () => {
+    expect(isChartTitleOrPolicyBlock('h3', 'Chart A')).toBe(true);
+    expect(isChartTitleOrPolicyBlock('p', 'Chart A')).toBe(true);
+    expect(isChartTitleOrPolicyBlock('p', 'Work Chart A as follows for every size.')).toBe(false);
+    expect(isChartTitleOrPolicyBlock('p', 'Copyright © 2024 Cedar Ridge Designs. All rights reserved.')).toBe(true);
+  });
+
+  it('keeps a complete id-stripped Spanish translation without duplicating headings or English leftovers', async () => {
+    const source = annotateSourceTopology(`<div>
+      <h2>Cedar Ridge Pullover</h2>
+      <p>Cast on 20 stitches and work in stockinette.</p>
+      <h3>Sizes</h3>
+      <p>S (M) L (XL)</p>
+      <h3>Chart A</h3>
+      <p>Work Chart A as follows for every size.</p>
+      <p>Copyright © 2024 Cedar Ridge Designs. All rights reserved.</p>
+    </div>`);
+    const fakeModel = `<div>
+      <h2>Jersey Cedar Ridge</h2>
+      <p>Monta 20 puntos y trabaja en punto jersey.</p>
+      <h3>Tallas</h3>
+      <p>S (M) L (XL)</p>
+      <h3>Gráfico A</h3>
+      <p>Trabaja el Gráfico A como se indica para cada talla.</p>
+      <p>© 2024 Cedar Ridge Designs. Todos los derechos reservados.</p>
+    </div>`;
+
+    const projected = projectTranslationOntoSource(source, fakeModel);
+    expect(projected.contentFallback).toBe(true);
+    expect(projected.omittedIds).toEqual([]);
+
+    const assertExactSpanishOnce = (html: string) => {
+      const visible = html.replace(/<[^>]+>/g, ' ');
+      expect(html.match(/<h2[^>]*>Jersey Cedar Ridge<\/h2>/g)?.length ?? 0).toBe(1);
+      expect(html.match(/<h3[^>]*>Tallas<\/h3>/g)?.length ?? 0).toBe(1);
+      expect(html.match(/<h3[^>]*>Gráfico A<\/h3>/g)?.length ?? 0).toBe(1);
+      expect(html.match(/Todos los derechos reservados/g)?.length ?? 0).toBe(1);
+      expect(html.match(/Jersey Cedar Ridge/g)?.length ?? 0).toBe(1);
+      expect(visible).not.toMatch(/Cedar Ridge Pullover/);
+      expect(visible).not.toMatch(/\bSizes\b/);
+      expect(visible).not.toMatch(/\bChart A\b/);
+      expect(visible).not.toMatch(/Work Chart A as follows/);
+      expect(visible).not.toMatch(/All rights reserved/);
+      expect(visible).not.toMatch(/Cast on 20 stitches/);
+      const order = [
+        visible.indexOf('Jersey Cedar Ridge'),
+        visible.indexOf('Tallas'),
+        visible.indexOf('Gráfico A'),
+        visible.indexOf('Todos los derechos reservados'),
+      ];
+      expect(order.every((index) => index >= 0)).toBe(true);
+      expect([...order].sort((a, b) => a - b)).toEqual(order);
+    };
+
+    assertExactSpanishOnce(projected.html);
+
+    const result = await runOmittedSegmentRetry({
+      html: projected.html,
+      annotatedSourceHtml: source,
+      omittedIds: projected.omittedIds,
+      remainingMs: 60_000,
+      language: 'Spanish',
+      contentFallback: true,
+      missingSegmentRetry: async () => {
+        throw new Error('retry must not run when nothing is missing');
+      },
+    });
+    assertExactSpanishOnce(result.html);
+    expect(result.warnings).toEqual([]);
+  });
+
+  it('warns only when content-fallback retry throws for an already-complete Spanish translation', async () => {
+    const source = annotateSourceTopology(`<div>
+      <h2>Cedar Ridge Pullover</h2>
+      <p>Cast on 20 stitches and work in stockinette.</p>
+      <h3>Sizes</h3>
+      <p>S (M) L (XL)</p>
+      <h3>Chart A</h3>
+      <p>Work Chart A as follows for every size.</p>
+      <p>Copyright © 2024 Cedar Ridge Designs. All rights reserved.</p>
+    </div>`);
+    const fakeModel = `<div>
+      <h2>Jersey Cedar Ridge</h2>
+      <p>Monta 20 puntos y trabaja en punto jersey.</p>
+      <h3>Tallas</h3>
+      <p>S (M) L (XL)</p>
+      <h3>Gráfico A</h3>
+      <p>Trabaja el Gráfico A como se indica para cada talla.</p>
+      <p>© 2024 Cedar Ridge Designs. Todos los derechos reservados.</p>
+    </div>`;
+    const projected = projectTranslationOntoSource(source, fakeModel);
+    expect(projected.contentFallback).toBe(true);
+
+    // Even if a caller wrongly passes every source id, leftovers must not insert
+    // English copies of content that is already present in Spanish.
+    const allIds = [...source.matchAll(/data-source-id="(src-\d+)"/g)].map((match) => match[1]);
+    const result = await runOmittedSegmentRetry({
+      html: projected.html,
+      annotatedSourceHtml: source,
+      omittedIds: allIds,
+      remainingMs: 60_000,
+      language: 'Spanish',
+      contentFallback: true,
+      missingSegmentRetry: async () => {
+        throw new Error('simulated omitted-segment retry failure');
+      },
+    });
+
+    const visible = result.html.replace(/<[^>]+>/g, ' ');
+    expect(result.html.match(/<h2[^>]*>Jersey Cedar Ridge<\/h2>/g)?.length ?? 0).toBe(1);
+    expect(result.html.match(/<h3[^>]*>Tallas<\/h3>/g)?.length ?? 0).toBe(1);
+    expect(result.html.match(/<h3[^>]*>Gráfico A<\/h3>/g)?.length ?? 0).toBe(1);
+    expect(result.html.match(/Todos los derechos reservados/g)?.length ?? 0).toBe(1);
+    expect(result.html.match(/Jersey Cedar Ridge/g)?.length ?? 0).toBe(1);
+    expect(visible).not.toMatch(/Cedar Ridge Pullover/);
+    expect(visible).not.toMatch(/\bSizes\b/);
+    expect(visible).not.toMatch(/\bChart A\b/);
+    expect(visible).not.toMatch(/Work Chart A as follows/);
+    expect(visible).not.toMatch(/All rights reserved/);
+    expect(result.warnings.length).toBeGreaterThan(0);
   });
 
   it('does not treat a short Chart A heading as present merely because another block mentions it', () => {
@@ -173,6 +301,7 @@ describe('EN→ES fidelity — dropped Chart A headings and policy/copyright', (
       omittedIds: projected.omittedIds,
       remainingMs: 1,
       language: 'Spanish',
+      contentFallback: projected.contentFallback === true,
     });
     expect(result.html).toContain('Chart A');
     expect(result.html).toMatch(/All rights reserved/);
@@ -191,6 +320,14 @@ describe('EN→ES fidelity — lost repeat markers (*3D, 1R*)', () => {
       .toBe('<p data-o="*3D, 1R*">*3D, 1R*</p>');
     expect(sanitizeMarkdownArtifactsInHtml('<p data-o="*K2, p2*">*K2, p2*</p>'))
       .toBe('<p data-o="*K2, p2*">*K2, p2*</p>');
+  });
+
+  it('keeps single knitting increase tokens like *M1L* instead of emphasis', () => {
+    expect(sanitizeMarkdownArtifactsInHtml('<p>*M1L*</p>')).toBe('<p>*M1L*</p>');
+    expect(sanitizeMarkdownArtifactsInHtml('<p>*m1r*</p>')).toBe('<p>*m1r*</p>');
+    expect(sanitizeMarkdownArtifactsInHtml('<p>*KFB*</p>')).toBe('<p>*KFB*</p>');
+    expect(sanitizeMarkdownArtifactsInHtml('<p>*muy importante*</p>'))
+      .toBe('<p><em>muy importante</em></p>');
   });
 
   it('still cleans ordinary emphasis such as *muy importante*', () => {
