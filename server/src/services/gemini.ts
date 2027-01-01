@@ -55,6 +55,22 @@ import {
   repairNumericSizeRunStitchTerms,
   repairTranslatedGlossary,
 } from './translationGlossary.js';
+import {
+  annotateSegmentRegister,
+  auditProseWordEchoes,
+  createProseRegisterRules,
+  stripSegmentRegisterAttributes,
+} from './translationRegister.js';
+
+export {
+  annotateSegmentRegister,
+  auditProseWordEchoes,
+  classifyHeadingRegister,
+  classifySegmentRegisters,
+  createProseRegisterRules,
+  detectProseWordEchoes,
+  stripSegmentRegisterAttributes,
+} from './translationRegister.js';
 
 let aiClient: GoogleGenAI | null = null;
 
@@ -1395,6 +1411,8 @@ ${createContentFidelityRules()}
 - **PUNCTUATION**: Maintain the exact punctuation (brackets, colons, slashes) used in the original for sizing.
 - **INLINE BOLD IS SOURCE DATA**: Preserve every source bold fragment with <strong> in the translated equivalent. In glossary entries, keep the abbreviation/prefix bold when it is bold in the source. In size lists, keep exactly the same size slots bold and do not invent a new alternating pattern.
 
+${createProseRegisterRules('4a', language)}
+
 ### 4b. DECORATIVE OR IMAGE-BASED HEADINGS (CRITICAL):
 - Visible words drawn inside an image, banner, shape, or decorative script still count as text when they serve as a section heading. Read, translate, and emit every such section heading in the correct reading position.
 - A decorative source title such as "Materials Needed" must become a translated semantic <h2>; it must never disappear merely because its lettering is rasterized or stylized.
@@ -1803,6 +1821,10 @@ export function finalizeTranslatedHtml(
   finalized = repairNumericSizeRunStitchTerms(finalized, language).html;
   const glossaryWarnings = auditTranslatedGlossary(finalized, language);
   const untranslatedWarnings = findUntranslatedAlignedElements(finalized, language);
+  // Soft prose wording check (never fails the job): flag adjective repeats /
+  // word-echoes in intro/description segments for the review panel.
+  const proseEchoWarnings = auditProseWordEchoes(finalized);
+  finalized = stripSegmentRegisterAttributes(finalized);
   return {
     html: finalized,
     reviewWarnings: [
@@ -1815,6 +1837,7 @@ export function finalizeTranslatedHtml(
       ...colourRestore.reviewWarnings,
       ...glossaryWarnings,
       ...untranslatedWarnings,
+      ...proseEchoWarnings,
     ],
   };
 }
@@ -2675,6 +2698,9 @@ ${createContentFidelityRules()}
 - **100% LOCALIZED**: Use the specific localized abbreviations for ${language}, including any explicit preserve/rename exceptions in the language-specific rules. Apply every locked glossary mapping. "lace" the stitch/fabric is not a yarn weight: "lace weight" / "lace-weight yarn" stays a yarn weight, and a yarn's proper name is not a stitch name. English "Continue in/until…" is an instruction to localize; already-French "on continue" / "continuez" is not English leakage.
 - **PUNCTUATION**: Maintain the exact punctuation (brackets, colons, slashes) used in the original for sizing.
 - **INLINE BOLD IS SOURCE DATA**: Preserve every source <strong>/<b> fragment in its translated equivalent. In glossary entries, keep the abbreviation/prefix bold when it is bold in the source. In size lists, keep exactly the same size slots bold and do not infer a different pattern.
+
+${createProseRegisterRules('5a', language)}
+
 ### 6. OUTPUT FORMAT:
 - Output raw semantic HTML5 wrapped in a single <div>. DO NOT use markdown code blocks (\`\`\`html).
 - Never emit literal Markdown emphasis or heading syntax such as **, __, backticks, or # headings. Use native <strong>/<em> only for the equivalent source text range.
@@ -2735,7 +2761,7 @@ async function translateDocumentHtml(
   signal?: AbortSignal,
 ): Promise<{ html: string; usage: TranslationUsage | null; reviewWarnings: TranslationTopologyWarning[] }> {
   const { marked, srcs } = protectImages(sourceHtml);
-  const annotatedSource = annotateSourceTopology(marked);
+  const annotatedSource = annotateSegmentRegister(annotateSourceTopology(marked));
   const emphasisHints = extractSourceInlineEmphasisHints(annotatedSource);
   const systemInstruction = createDocumentSystemInstruction(language, sourceLanguage);
 

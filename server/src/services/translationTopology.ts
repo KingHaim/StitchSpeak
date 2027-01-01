@@ -15,7 +15,8 @@ export type TranslationTopologyWarningCode =
   | 'GLOSSARY_TERM_UNTRANSLATED'
   | 'GLOSSARY_VARIANT_MIX'
   | 'YARN_COLOUR_UNRESTORABLE'
-  | 'UNTRANSLATED_ELEMENT';
+  | 'UNTRANSLATED_ELEMENT'
+  | 'PROSE_WORD_ECHO';
 
 export interface TranslationTopologyWarning {
   code: TranslationTopologyWarningCode;
