@@ -164,6 +164,16 @@ function isPageNumberLine(line: LineGroup, pageCount: number): boolean {
   return pageNumber >= 1 && pageNumber <= pageCount + 2;
 }
 
+/**
+ * Copyright / policy / legal boilerplate is pattern content, even when it
+ * repeats in a page margin. Never treat it as a disposable PDF artifact.
+ */
+export function isLegalOrPolicyArtifactText(text: string): boolean {
+  return /\b(?:copyright|all rights reserved|unauthorized|reproduction|prohibited|terms of (?:use|service)|privacy policy|©|\(c\)|derechos reservados|reproducci[oó]n|prohibida|pol[ií]tica de)\b/i.test(
+    text,
+  );
+}
+
 function uniquePreservingOrder(values: string[]): string[] {
   const seen = new Set<string>();
   const result: string[] = [];
@@ -210,6 +220,7 @@ export function detectPdfPageArtifactsFromPages(pages: PageLike[]): PdfPageArtif
   const artifactLines = marginLines.filter((line) => {
     const normalized = normalizeArtifactText(line.text);
     if (!normalized) return false;
+    if (isLegalOrPolicyArtifactText(line.text)) return false;
     if (isPageNumberLine(line, pages.length)) return true;
     if ((exactCounts.get(normalized)?.size ?? 0) >= 2) return true;
     return (digitPatternCounts.get(normalizeDigitPattern(line.text))?.size ?? 0) >= 2;
@@ -287,8 +298,14 @@ function shouldRemoveBlock(
 ): boolean {
   if (isImageMarkerOnly(innerHtml)) return false;
 
-  const original = normalizeArtifactText(dataOriginalFromAttributes(attrs));
-  const visible = normalizeArtifactText(stripHtmlTags(innerHtml));
+  const rawOriginal = dataOriginalFromAttributes(attrs);
+  const rawVisible = stripHtmlTags(innerHtml);
+  if (isLegalOrPolicyArtifactText(rawOriginal) || isLegalOrPolicyArtifactText(rawVisible)) {
+    return false;
+  }
+
+  const original = normalizeArtifactText(rawOriginal);
+  const visible = normalizeArtifactText(rawVisible);
 
   if (original && normalizedPhrases.has(original)) return true;
   if (visible && normalizedPhrases.has(visible)) return true;
@@ -320,4 +337,27 @@ export function removePdfPageArtifacts(
       shouldRemoveBlock(attrs, inner, normalizedPhrases, tokens) ? '' : match,
     )
     .replace(/\n{3,}/g, '\n\n');
+}
+
+/**
+ * Keep the first copyright/policy line and drop later copies that were
+ * reconstructed from every page footer.
+ */
+export function dedupeRepeatedPolicyBlocks(html: string): string {
+  if (!html) return html;
+  const seen = new Set<string>();
+  return html.replace(
+    /<(h[1-4]|p|li)\b([^>]*)>([\s\S]*?)<\/\1>/gi,
+    (match, _tag: string, attrs: string, inner: string) => {
+      const original = dataOriginalFromAttributes(attrs);
+      const visible = stripHtmlTags(inner);
+      const text = original || visible;
+      if (!isLegalOrPolicyArtifactText(text) && !isLegalOrPolicyArtifactText(visible)) return match;
+      const key = normalizeArtifactText(text || visible);
+      if (!key) return match;
+      if (seen.has(key)) return '';
+      seen.add(key);
+      return match;
+    },
+  ).replace(/\n{3,}/g, '\n\n');
 }

@@ -2,7 +2,7 @@ import { zodTextFormat } from 'openai/helpers/zod';
 import { z } from 'zod';
 import { getOpenAIClient } from './openaiClient.js';
 import { PRICING } from './pricing.js';
-import type { TranslationTopologyWarning } from './translationTopology.js';
+import { isUntranslatedSourceCopy, type TranslationTopologyWarning } from './translationTopology.js';
 import {
   applySegmentTextRepairs,
   buildUnrestorableDriftWarnings,
@@ -343,7 +343,11 @@ export async function verifyResidualNumberWarnings(
         // canonical number and unit sequences (a token-surgical reinject from
         // the source). A fix that invents, converts, or drops a number never
         // touches the document — the segment stays flagged instead.
-        if (text && textMatchesNumberSkeleton(drift.sourceText, text)) {
+        if (
+          text
+          && textMatchesNumberSkeleton(drift.sourceText, text)
+          && !isUntranslatedSourceCopy(drift.sourceText, text)
+        ) {
           fixes.push({ key: drift.key, text });
           flaggedByKey.delete(verdict.id);
         }

@@ -4,6 +4,7 @@ import { extractImages, buildImageCatalog, replaceImageMarkers } from './pdfImag
 import { extractTypographyHints, buildTypographyCatalog } from './pdfTypography.js';
 import {
   buildPdfPageArtifactInstruction,
+  dedupeRepeatedPolicyBlocks,
   detectPdfPageArtifacts,
   removePdfPageArtifacts,
 } from './pdfPageArtifacts.js';
@@ -15,6 +16,7 @@ import {
   auditTranslatedTopology,
   isUntranslatedSourceCopy,
   projectTranslationOntoSource,
+  selectContentFallbackInsertIds,
   sourceBlockTextById,
   type TranslationTopologyWarning,
 } from './translationTopology.js';
@@ -24,6 +26,7 @@ import {
   findMarkdownArtifacts,
   normalizeSpanishMeasurementsInHtml,
   restoreFrenchRepeatAsterisksInHtml,
+  restoreRepeatMarkersInHtml,
   restoreSourceInchStringsInHtml,
   sanitizeMarkdownArtifactsInHtml,
 } from './translationSanitizers.js';
@@ -45,7 +48,13 @@ import {
   type NumberVerifierStatus,
   type SegmentVerifyFn,
 } from './translationNumberVerifier.js';
-import { auditTranslatedGlossary, buildGlossaryPromptSection, repairTranslatedGlossary } from './translationGlossary.js';
+import {
+  auditTranslatedGlossary,
+  buildGlossaryPromptSection,
+  findUntranslatedAlignedElements,
+  repairNumericSizeRunStitchTerms,
+  repairTranslatedGlossary,
+} from './translationGlossary.js';
 
 let aiClient: GoogleGenAI | null = null;
 
@@ -291,7 +300,7 @@ function getHandcraftedLanguageRules(language: string): string {
     - purl front and back is never "tricoter à l’envers devant et derrière".
 
     ### FRENCH STRUCTURE RULES (NOT GLOSSARY ENTRIES):
-    - Keep knitting-repeat asterisks. Translate "repeat from * to *" as "répéter de * à *". Never output "répéter de à". The asterisks are stitch-repeat markers, not Markdown.
+    - Translate "repeat from * to *" as "répéter de * à *". Never output "répéter de à".
     - When the source hyperlinks a video instruction (for example "See this video"), keep the same <a href="…"> on the translated words "Voir cette vidéo". The words without the link are a failure.
     - Collar sentence, exact when the source says the folded 1×1 rib collar is worked last: "Le col replié en côtes 1×1 est tricoté en dernier."
     - Knit-below across the beginning-of-round marker, one-off, exact when the source describes three knit-below stitches on either side of BOR: "Vous avez maintenant trois mailles endroit tricotées dans la maille du rang inférieur, qui se suivent de part et d’autre du marqueur de début de tour : deux au début du tour et une à la fin."
@@ -331,8 +340,16 @@ const createSizeFormatPreservationRules = (sectionNumber: number) => `
 - Copy inch strings exactly: unicode vulgar fractions and the " mark. Never convert 2⅜" to 2.375, 2,375, or "in" when the source uses ".
 - Needle lines such as "3 MM = US 2.5" keep both numbers, the "=", and the US size. Uppercase MM means millimeters. Never drop "= US n".
 ${yarnColourPromptRule([])}
+- Numeric-heavy lines such as "K (12) 6 (7) 8 sts" still need their stitch words and abbreviations translated. Keep every number and every parenthesis/bracket exactly; never leave the whole line in English because it is mostly numbers.
 - Never convert one sizing convention into another. For example, if the source has "18 (20, 23, 25, 27, 30)", keep that structure; if the source alternates "<strong>18</strong> (20, <strong>23</strong>, 25, <strong>27</strong>, 30)", keep those same bold slots and parentheses.
 - Apply the source's size-format convention consistently everywhere the same size sequence appears. Do not invent a global alternating rule and do not normalize all later sizes into parentheses unless the source does that.
+`;
+
+const createContentFidelityRules = (): string => `
+### CONTENT FIDELITY (CRITICAL):
+- Keep every source heading and paragraph, including short chart titles such as "Chart A" / "Chart B" even when they sit next to an image or stitch chart, and including copyright, policy, legal, and designer-credit text at the end. Never drop them as boilerplate, headers, or footers.
+- Do NOT skip, summarize, or omit copyright / policy / legal paragraphs. Translate them like any other content.
+- Knitting-repeat markers are not Markdown: preserve asterisks exactly (for example "*3D, 1R*" and "repeat from * to *"), and keep †, §, #, parentheses, and brackets that mark repeats or size runs. Never strip them into emphasis tags.
 `;
 
 const createTitleTranslationRules = (sectionNumber: number, language: string) => `
@@ -1192,7 +1209,7 @@ Required terminology:
 - Apply the locked StitchSpeak French glossary. Never "glisser, glisser, tricoter" for slip-1-knit-1-psso/SKP (that GGT wording is only for ssk). Never "côtes doubles" for 1×1. Never "fil lace". Never bare "in" for inches. Never "rang de montage" for a set-up row/round. Never "côtes anglaises perlées" or plain "côtes anglaises" for half fisherman’s rib. Never "rabat" for bind-off. Never "tricoter à l’envers devant et derrière" for purl front and back.
 
 Required structure (not glossary entries):
-- Keep knitting-repeat asterisks. The required wording is "répéter de * à *". Never "répéter de à".
+- Keep knitting-repeat asterisks language-agnostically (for example "*3D, 1R*" and "répéter de * à *"). Never "répéter de à".
 - Keep the hyperlink on "Voir cette vidéo". If a block already has that link, do not strip the URL or rewrite the words to unlink them. Words without the link are a failure.
 - Collar sentence, exact when the source says the folded 1×1 rib collar is worked last: "Le col replié en côtes 1×1 est tricoté en dernier."
 - Knit-below across the beginning-of-round marker, one-off, exact when the source describes three knit-below stitches on either side of BOR: "Vous avez maintenant trois mailles endroit tricotées dans la maille du rang inférieur, qui se suivent de part et d’autre du marqueur de début de tour : deux au début du tour et une à la fin."
@@ -1369,6 +1386,8 @@ The header labels themselves ("Symbol" / "Meaning") must be translated into ${la
 ${createSizeFormatPreservationRules(2)}
 
 ${createTitleTranslationRules(3, language)}
+
+${createContentFidelityRules()}
 
 ### 4. LANGUAGE & TECHNICAL RULES:
 - **NO SOURCE LANGUAGE IN GLOSSARY**: Remove source-language abbreviations unless a language-specific rule explicitly requires preserving a token (for example Danish pm). The glossary must contain the approved ${language} abbreviation and its full definition.
@@ -1769,6 +1788,10 @@ export function finalizeTranslatedHtml(
     finalized = restoreSourceInchStringsInHtml(finalized);
     finalized = expandSpanishK2togAbbreviation(finalized);
   }
+  // Language-agnostic knitting-repeat asterisk restore (covers *3D, 1R* and
+  // "repeat from * to *" phrasing). French still gets the locked wording pass.
+  const repeatMarkers = restoreRepeatMarkersInHtml(finalized);
+  finalized = repeatMarkers.html;
   if (reviewedLanguage(language) === 'french') {
     finalized = restoreFrenchRepeatAsterisksInHtml(finalized);
   }
@@ -1777,7 +1800,9 @@ export function finalizeTranslatedHtml(
   // terms with the locked target form before QA, so only residual issues
   // reach the review panel.
   finalized = repairTranslatedGlossary(finalized, language).html;
+  finalized = repairNumericSizeRunStitchTerms(finalized, language).html;
   const glossaryWarnings = auditTranslatedGlossary(finalized, language);
+  const untranslatedWarnings = findUntranslatedAlignedElements(finalized, language);
   return {
     html: finalized,
     reviewWarnings: [
@@ -1785,9 +1810,11 @@ export function finalizeTranslatedHtml(
         code: 'LANGUAGE_QA_REVIEW' as const,
         message: `A Markdown artifact (${artifact}) remains and needs manual review.`,
       })),
+      ...repeatMarkers.warnings,
       ...numberFidelity.reviewWarnings,
       ...colourRestore.reviewWarnings,
       ...glossaryWarnings,
+      ...untranslatedWarnings,
     ],
   };
 }
@@ -2092,7 +2119,10 @@ async function verifyAndRepairReviewedTranslation(
           || typeof item.text !== 'string'
           || typeof item.remove !== 'boolean'
         ) return [];
-        return [{ id: item.id, text: item.text, remove: item.remove }];
+        // Spanish/French QA must never delete chart titles or other headings
+        // that look duplicated — intentional repeats such as six "Chart A"
+        // labels are source content. Only Danish uses remove=true.
+        return [{ id: item.id, text: item.text, remove: false }];
       });
     const reviewWarnings = (Array.isArray(parsed.manualReview) ? parsed.manualReview : [])
       .flatMap((item): TranslationTopologyWarning[] => {
@@ -2209,6 +2239,10 @@ export const OMITTED_SEGMENT_MIN_DEADLINE_MS = 20_000;
  */
 export const OMITTED_SEGMENT_DEADLINE_TAIL_MS = 10_000;
 
+/** Cap each omitted-segment flash call so a rebuilt document cannot send
+ * hundreds of source blocks in one request. */
+export const OMITTED_SEGMENT_RETRY_CHUNK = 30;
+
 const omittedSegmentRepairSchema = {
   type: Type.OBJECT,
   properties: {
@@ -2293,7 +2327,14 @@ export async function runOmittedSegmentRetry(options: {
   sourceLanguage?: string;
   signal?: AbortSignal;
   missingSegmentRetry?: MissingSegmentRetryFn;
+  /**
+   * When true (content-fallback projection), only insert English leftovers for
+   * blocks that are still missing by translated-HTML presence rules. Present
+   * headings/chart titles/policy lines are warn-only.
+   */
+  contentFallback?: boolean;
 }): Promise<{ html: string; warnings: TranslationTopologyWarning[] }> {
+  const contentFallback = options.contentFallback === true;
   const sourceById = sourceBlockTextById(options.annotatedSourceHtml);
   const omittedNodes = options.omittedIds
     .map((id) => ({ id, sourceText: sourceById.get(id) ?? '' }))
@@ -2304,11 +2345,26 @@ export async function runOmittedSegmentRetry(options: {
 
   if (omittedNodes.length === 0) return { html: options.html, warnings: [] };
 
+  const insertSourceLeftovers = (html: string, ids: readonly string[]): string => {
+    const insertIds = contentFallback
+      ? selectContentFallbackInsertIds(options.annotatedSourceHtml, html, ids)
+      : ids;
+    const leftovers = new Map(
+      insertIds
+        .map((id) => [id, sourceById.get(id) ?? ''] as const)
+        .filter(([, text]) => text),
+    );
+    return applyInnerHtmlBySourceId(html, leftovers, options.annotatedSourceHtml);
+  };
+
   if (options.remainingMs < OMITTED_SEGMENT_MIN_DEADLINE_MS) {
     console.warn(
       `[gemini] skipping omitted-segment repair: ~${Math.max(0, Math.round(options.remainingMs / 1000))}s of deadline budget left.`,
     );
-    return { html: options.html, warnings: warningsFor(leftoverIds()) };
+    return {
+      html: insertSourceLeftovers(options.html, leftoverIds()),
+      warnings: warningsFor(leftoverIds()),
+    };
   }
 
   const retrySignal = Number.isFinite(options.remainingMs)
@@ -2321,20 +2377,28 @@ export async function runOmittedSegmentRetry(options: {
   try {
     const retry = options.missingSegmentRetry
       ?? createOmittedSegmentRetry(options.language, options.sourceLanguage, retrySignal);
-    const translations = await retry(omittedNodes, retrySignal);
     const accepted = new Map<string, string>();
-    for (const segment of omittedNodes) {
-      const text = translations.get(segment.id)?.trim() ?? '';
-      if (!text || isUntranslatedSourceCopy(segment.sourceText, text)) continue;
-      accepted.set(segment.id, text);
+    for (let offset = 0; offset < omittedNodes.length; offset += OMITTED_SEGMENT_RETRY_CHUNK) {
+      const chunk = omittedNodes.slice(offset, offset + OMITTED_SEGMENT_RETRY_CHUNK);
+      const translations = await retry(chunk, retrySignal);
+      for (const segment of chunk) {
+        const text = translations.get(segment.id)?.trim() ?? '';
+        if (!text || isUntranslatedSourceCopy(segment.sourceText, text)) continue;
+        accepted.set(segment.id, text);
+      }
     }
+    const leftover = omittedNodes.filter((segment) => !accepted.has(segment.id)).map((segment) => segment.id);
+    const withAccepted = applyInnerHtmlBySourceId(options.html, accepted, options.annotatedSourceHtml);
     return {
-      html: applyInnerHtmlBySourceId(options.html, accepted, options.annotatedSourceHtml),
-      warnings: warningsFor(omittedNodes.filter((segment) => !accepted.has(segment.id)).map((segment) => segment.id)),
+      html: insertSourceLeftovers(withAccepted, leftover),
+      warnings: warningsFor(leftover),
     };
   } catch (err) {
     console.warn('[gemini] omitted-segment repair skipped:', err);
-    return { html: options.html, warnings: warningsFor(leftoverIds()) };
+    return {
+      html: insertSourceLeftovers(options.html, leftoverIds()),
+      warnings: warningsFor(leftoverIds()),
+    };
   }
 }
 
@@ -2516,7 +2580,9 @@ async function translatePdf(
     sourceLanguage,
     signal,
   );
-  const withoutPageArtifacts = removePdfPageArtifacts(repairedCover.html, pageArtifacts);
+  const withoutPageArtifacts = dedupeRepeatedPolicyBlocks(
+    removePdfPageArtifacts(repairedCover.html, pageArtifacts),
+  );
   const repairedBody = await verifyAndRepairUntranslatedBlocks(
     withoutPageArtifacts,
     language,
@@ -2601,6 +2667,8 @@ export const createDocumentSystemInstruction = (language: string, sourceLanguage
 ${createSizeFormatPreservationRules(3)}
 
 ${createTitleTranslationRules(4, language)}
+
+${createContentFidelityRules()}
 
 ### 5. LANGUAGE & TECHNICAL RULES:
 - **NO SOURCE LANGUAGE**: Remove source-language text and abbreviations except tokens explicitly preserved by the language-specific rules. The output must be fully ${language}. Do not leave English craft words in ${language} sentences.
@@ -2769,6 +2837,7 @@ async function translateDocumentHtml(
       ? Number.POSITIVE_INFINITY
       : options.deadlineAt - Date.now(),
     language,
+    contentFallback: projected.contentFallback === true,
     ...(sourceLanguage ? { sourceLanguage } : {}),
     ...(signal ? { signal } : {}),
     ...(options.missingSegmentRetry ? { missingSegmentRetry: options.missingSegmentRetry } : {}),

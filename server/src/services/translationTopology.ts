@@ -366,6 +366,294 @@ export interface DocumentProjectionResult {
   html: string;
   matchedIds: string[];
   omittedIds: string[];
+  /**
+   * True when the projection kept the model's translated HTML because few ids
+   * matched. In that mode, omitted-segment retry must only target content that
+   * is actually missing from the translation, and must not insert English
+   * leftovers for blocks that are already present without ids.
+   */
+  contentFallback?: boolean;
+}
+
+/** When fewer than half the source ids match, or more than this many blocks
+ * are unmatched, keep the model's translated HTML instead of shipping an
+ * English source skeleton into one uncapped retry. */
+export const PROJECTION_OMITTED_FALLBACK_LIMIT = 30;
+
+const STITCH_OR_CRAFT_WORD = /\b(?:k2tog|p2tog|k3tog|ssk|ssp|cdd|s2kp|sk2p|kfb|pfb|sts?|rows?|rnds?|rds?|rep|tog|yo|sl|pm|sm|knit(?:ting)?|purl|cast|bind|stitch(?:es)?|repeat|round|rounds|work|slip|marker)\b/i;
+
+const STITCH_LETTER = /(?<![\p{L}\p{N}])[KP](?![\p{L}\p{N}])/u;
+
+const CHART_TITLE = /\b(?:chart|gr[aá]fico|diagramme|diagram)\b/i;
+
+const POLICY_OR_LEGAL = /\b(?:copyright|all rights reserved|unauthorized|reproduction|policy|terms of (?:use|service)|privacy|©)\b/i;
+
+const TRANSLATED_POLICY = /©|copyright|all rights reserved|derechos\s+reservados|droits\s+r[eé]serv[eé]s|\(c\)/i;
+
+/** True when a numeric line actually carries stitch abbreviations or craft words. */
+export function hasStitchAbbreviationOrCraftWord(sourceText: string): boolean {
+  return STITCH_OR_CRAFT_WORD.test(sourceText) || STITCH_LETTER.test(sourceText);
+}
+
+function isShortNonSentence(text: string): boolean {
+  return text.length <= 40 && !/[.!?…]/.test(text);
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/** True when a paragraph is only a short <strong>/<b> title line. */
+export function isEmphasisedTitleParagraph(innerHtml: string): boolean {
+  const trimmed = innerHtml.trim();
+  if (!/^<(strong|b)\b[^>]*>[\s\S]*<\/\1>$/i.test(trimmed)) return false;
+  if (/<(?!\/?(?:strong|b)\b)/i.test(trimmed.replace(/^<(strong|b)\b[^>]*>|<\/(?:strong|b)>$/gi, ''))) {
+    return false;
+  }
+  const text = decodePlainText(trimmed);
+  return text.length > 0 && text.length <= 60;
+}
+
+export function isChartTitleOrPolicyBlock(tagName: string, sourceText: string): boolean {
+  if (!sourceText.trim()) return false;
+  if (POLICY_OR_LEGAL.test(sourceText)) return true;
+  if (CHART_TITLE.test(sourceText)) {
+    if (/^h[1-4]$/i.test(tagName)) return true;
+    return isShortNonSentence(sourceText);
+  }
+  if (/^h[1-4]$/i.test(tagName)) return true;
+  return false;
+}
+
+function chartLabelFromSource(sourceText: string): string | null {
+  const labeled = sourceText.match(/\b(?:chart|gr[aá]fico|diagramme|diagram)\s*([A-Za-z0-9]+)\b/i);
+  if (labeled?.[1]) return labeled[1];
+  const bare = sourceText.trim().match(/^([A-Za-z0-9]+)$/);
+  return bare?.[1] ?? null;
+}
+
+/**
+ * Heading-like blocks in the translation: real h1–h4 tags, plus short
+ * emphasised-only paragraphs the model sometimes emits instead of headings.
+ */
+function headingLikeNodes(nodes: readonly TopologyNode[]): TopologyNode[] {
+  return nodes.filter((node) => {
+    if (/^h[1-4]$/i.test(node.tagName)) return true;
+    return node.tagName.toLowerCase() === 'p' && isEmphasisedTitleParagraph(node.innerHtml);
+  });
+}
+
+/**
+ * Stable tokens that survive translation for heading identity: numbers, chart
+ * labels, and multi-word proper nouns (e.g. "Cedar Ridge"). Proper-noun runs
+ * also emit every contiguous 2-word window so "Cedar Ridge Pullover" still
+ * matches a translated title that keeps only "Cedar Ridge".
+ */
+export function headingInvariantTokens(sourceText: string): string[] {
+  const tokens: string[] = [];
+  for (const match of sourceText.matchAll(/\b\d+(?:[.,]\d+)?\b/g)) {
+    tokens.push(`num:${match[0]}`);
+  }
+  const chartLabel = chartLabelFromSource(sourceText);
+  if (chartLabel && CHART_TITLE.test(sourceText)) {
+    tokens.push(`chart:${chartLabel.toLocaleLowerCase()}`);
+  }
+  for (const match of sourceText.matchAll(/\b[A-Z][\p{L}'-]+(?:\s+[A-Z][\p{L}'-]+)+\b/gu)) {
+    const words = match[0].split(/\s+/);
+    tokens.push(`name:${match[0].toLocaleLowerCase()}`);
+    for (let index = 0; index < words.length - 1; index += 1) {
+      tokens.push(`name:${words[index]} ${words[index + 1]}`.toLocaleLowerCase());
+    }
+  }
+  return [...new Set(tokens)];
+}
+
+function candidateCarriesChartLabel(candidateText: string, label: string): boolean {
+  const escaped = escapeRegExp(label);
+  if (CHART_TITLE.test(candidateText)) {
+    return new RegExp(
+      `\\b(?:chart|gr[aá]fico|diagramme|diagram)\\s*${escaped}\\b`,
+      'iu',
+    ).test(candidateText);
+  }
+  return new RegExp(`^${escaped}$`, 'iu').test(candidateText.trim());
+}
+
+function candidateHasInvariantTokens(candidateText: string, tokens: readonly string[]): boolean {
+  if (tokens.length === 0) return false;
+  const nameTokens = tokens.filter((token) => token.startsWith('name:'));
+  const requiredTokens = tokens.filter((token) => !token.startsWith('name:'));
+  for (const token of requiredTokens) {
+    if (token.startsWith('chart:')) {
+      if (!candidateCarriesChartLabel(candidateText, token.slice('chart:'.length))) return false;
+      continue;
+    }
+    if (token.startsWith('num:')) {
+      if (!candidateText.includes(token.slice('num:'.length))) return false;
+      continue;
+    }
+    return false;
+  }
+  if (nameTokens.length === 0) return requiredTokens.length > 0;
+  // Any surviving proper-noun window is enough (Pullover may become Jersey).
+  return nameTokens.some((token) => (
+    new RegExp(escapeRegExp(token.slice('name:'.length)), 'iu').test(candidateText)
+  ));
+}
+
+/**
+ * Chart labels count only when they appear in a heading or a short title line
+ * (h1–h4 or p>strong/b ≤60). Sentence paragraphs never count.
+ */
+export function translatedContainsChartLabel(translatedHtml: string, sourceText: string): boolean {
+  const label = chartLabelFromSource(sourceText);
+  if (!label) return false;
+  for (const node of headingLikeNodes(parseTopology(translatedHtml).nodes)) {
+    const text = decodePlainText(node.innerHtml);
+    if (!text) continue;
+    if (candidateCarriesChartLabel(text, label)) return true;
+    // Short non-sentence plain heading-like lines that are already h1–h4.
+    if (/^h[1-4]$/i.test(node.tagName) && isShortNonSentence(text)
+      && new RegExp(`(?<!\\p{L})${escapeRegExp(label)}(?!\\p{L})`, 'iu').test(text)
+      && CHART_TITLE.test(text)) {
+      return true;
+    }
+  }
+  // Also allow a short non-sentence chart title line that is a plain <p>
+  // (not only emphasised), still never sentence paragraphs.
+  for (const node of parseTopology(translatedHtml).nodes) {
+    if (node.tagName.toLowerCase() !== 'p') continue;
+    if (isEmphasisedTitleParagraph(node.innerHtml)) continue; // already checked
+    const text = decodePlainText(node.innerHtml);
+    if (!text || !isShortNonSentence(text) || !CHART_TITLE.test(text)) continue;
+    if (candidateCarriesChartLabel(text, label)) return true;
+  }
+  return false;
+}
+
+export function translatedContainsPolicyEquivalent(
+  translatedHtml: string,
+  sourceText: string,
+): boolean {
+  const translatedText = decodePlainText(translatedHtml);
+  if (TRANSLATED_POLICY.test(translatedText)) return true;
+  const year = sourceText.match(/\b(?:19|20)\d{2}\b/)?.[0];
+  if (!year || !translatedText.includes(year)) return false;
+  const designer = sourceText.match(
+    /\b([A-Z][\p{L}'-]+(?:\s+[A-Z][\p{L}'-]+){0,3})\s+Designs?\b/u,
+  )?.[1];
+  if (designer && new RegExp(escapeRegExp(designer), 'i').test(translatedText)) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * In content-fallback mode, only retry blocks that are actually missing from
+ * the translated HTML — never every unmatched heading id. A heading-count
+ * shortfall only signals that *something* is missing; identity comes from
+ * invariant tokens against translated headings / short emphasised titles.
+ */
+export function selectContentFallbackOmittedIds(
+  annotatedSource: TopologyNode[],
+  translatedHtml: string,
+  unmatched: TopologyNode[],
+): string[] {
+  const translatedNodes = parseTopology(translatedHtml).nodes;
+  const sourceHeadingNodes = annotatedSource.filter((node) => /^h[1-4]$/i.test(node.tagName));
+  const translatedHeadingLike = headingLikeNodes(translatedNodes);
+  const headingShortfall = Math.max(0, sourceHeadingNodes.length - translatedHeadingLike.length);
+
+  const selected: string[] = [];
+  const usedCandidates = new Set<TopologyNode>();
+
+  for (const node of unmatched) {
+    const sourceText = decodePlainText(node.innerHtml);
+    if (!sourceText) continue;
+
+    if (/^h[1-4]$/i.test(node.tagName)) {
+      const tokens = headingInvariantTokens(sourceText);
+      if (tokens.length === 0) {
+        // No stable identity (e.g. "Sizes" → "Tallas") — cannot tell whether
+        // this specific heading is the missing one; warn/insert nothing.
+        continue;
+      }
+      const match = translatedHeadingLike.find((candidate) => (
+        !usedCandidates.has(candidate)
+        && candidateHasInvariantTokens(decodePlainText(candidate.innerHtml), tokens)
+      ));
+      if (match) {
+        usedCandidates.add(match);
+        continue;
+      }
+      // Identifiably missing. Still require a shortfall (or a chart title with
+      // no label anywhere in heading-like blocks) before retrying.
+      if (headingShortfall > 0 || (CHART_TITLE.test(sourceText) && !translatedContainsChartLabel(translatedHtml, sourceText))) {
+        selected.push(node.id);
+      }
+      continue;
+    }
+
+    if (CHART_TITLE.test(sourceText) && isShortNonSentence(sourceText)) {
+      if (!translatedContainsChartLabel(translatedHtml, sourceText)) {
+        selected.push(node.id);
+      }
+      continue;
+    }
+
+    if (POLICY_OR_LEGAL.test(sourceText)) {
+      if (!translatedContainsPolicyEquivalent(translatedHtml, sourceText)) {
+        selected.push(node.id);
+      }
+    }
+  }
+  return selected;
+}
+
+/**
+ * Content-fallback mode never inserts English leftovers into an already-
+ * translated document. Missing blocks are restored only when the retry returns
+ * a real translation; otherwise warn only.
+ */
+export function selectContentFallbackInsertIds(
+  _annotatedSourceHtml: string,
+  _translatedHtml: string,
+  _candidateIds: readonly string[],
+): string[] {
+  return [];
+}
+
+/**
+ * Headings, chart titles, legal/policy prose, and numeric stitch lines must
+ * never ship as silent English copy-through — the omitted-segment retry needs
+ * them. Yarn names, pattern IDs, needle sizes, and size labels that are
+ * legitimately identical stay matched.
+ */
+export function shouldRetryUntranslatedCopy(
+  tagName: string,
+  sourceText: string,
+): boolean {
+  if (!sourceText.trim()) return false;
+  if (isChartTitleOrPolicyBlock(tagName, sourceText)) return true;
+  if (/\d/.test(sourceText) && hasStitchAbbreviationOrCraftWord(sourceText)) return true;
+  if (/\b(?:knit|purl|cast|bind|row|rows|round|rounds|stitch|stitches|repeat|work|slip)\b/i.test(sourceText)) {
+    return true;
+  }
+  return sourceText.length > 80;
+}
+
+function nodeIsOmitted(
+  sourceNode: TopologyNode,
+  translated: TopologyNode | undefined,
+): boolean {
+  if (sourceNode.isEmpty) return false;
+  const sourceText = decodePlainText(sourceNode.innerHtml);
+  const translatedText = translated ? decodePlainText(translated.innerHtml) : '';
+  if (!translated || !translatedText) return true;
+  return (
+    isUntranslatedSourceCopy(sourceText, translatedText)
+    && shouldRetryUntranslatedCopy(sourceNode.tagName, sourceText)
+  );
 }
 
 /**
@@ -373,6 +661,11 @@ export interface DocumentProjectionResult {
  * and heading tag is kept, and translated inner HTML is copied on when we can
  * match by data-source-id or by data-o text. Unmatched content blocks stay as
  * source text so they can be re-translated instead of silently dropped.
+ *
+ * When the match rate is low or too many blocks are omitted (model stripped
+ * ids or rebuilt a chart/table), fall back to the translated HTML so the
+ * document is not replaced with English. Retry only omitted headings, chart
+ * titles, and policy blocks and insert those at their source position.
  */
 export function projectTranslationOntoSource(
   annotatedSourceHtml: string,
@@ -392,16 +685,34 @@ export function projectTranslationOntoSource(
     translated: claimTranslatedNode(sourceNode, indexes, used),
   }));
   const matchedIds = replacements
-    .filter(({ translated }) => translated && decodePlainText(translated.innerHtml))
+    .filter(({ sourceNode, translated }) => {
+      if (!translated) return false;
+      const sourceText = decodePlainText(sourceNode.innerHtml);
+      const translatedText = decodePlainText(translated.innerHtml);
+      if (!translatedText) return false;
+      // Copied-through English is not a successful match for craft content.
+      if (
+        isUntranslatedSourceCopy(sourceText, translatedText)
+        && shouldRetryUntranslatedCopy(sourceNode.tagName, sourceText)
+      ) {
+        return false;
+      }
+      return true;
+    })
     .map(({ sourceNode }) => sourceNode.id);
+
+  const omittedAll = replacements
+    .filter(({ sourceNode, translated }) => nodeIsOmitted(sourceNode, translated))
+    .map(({ sourceNode }) => sourceNode);
   const hitRate = matchedIds.length / annotatedSource.length;
-  if (hitRate < 0.5) {
+  const useFallback = hitRate < 0.5 || omittedAll.length > PROJECTION_OMITTED_FALLBACK_LIMIT;
+
+  if (useFallback) {
     return {
       html: restoreSourceHeadingLevels(annotatedSourceHtml, translatedHtml),
       matchedIds,
-      omittedIds: annotatedSource
-        .filter((node) => !matchedIds.includes(node.id) && !node.isEmpty)
-        .map((node) => node.id),
+      omittedIds: selectContentFallbackOmittedIds(annotatedSource, translatedHtml, omittedAll),
+      contentFallback: true,
     };
   }
 
@@ -411,20 +722,25 @@ export function projectTranslationOntoSource(
   )) {
     const sourceText = decodePlainText(sourceNode.innerHtml);
     const translatedText = translated ? decodePlainText(translated.innerHtml) : '';
-    const newInner = translated && translatedText ? translated.innerHtml : sourceNode.innerHtml;
+    const copyThrough = Boolean(
+      translated
+      && translatedText
+      && isUntranslatedSourceCopy(sourceText, translatedText)
+      && shouldRetryUntranslatedCopy(sourceNode.tagName, sourceText),
+    );
+    const newInner = translated && translatedText && !copyThrough
+      ? translated.innerHtml
+      : sourceNode.innerHtml;
     const newOpen = openingWithAlignment(sourceNode.openingTag, translated, sourceText);
     const closeStart = elementCloseStart(sourceNode);
     html = `${html.slice(0, sourceNode.openingIndex)}${newOpen}${newInner}${html.slice(closeStart)}`;
   }
 
-  const omittedIds = replacements
-    .filter(({ sourceNode, translated }) => {
-      if (sourceNode.isEmpty) return false;
-      return !translated || !decodePlainText(translated.innerHtml);
-    })
-    .map(({ sourceNode }) => sourceNode.id);
-
-  return { html, matchedIds, omittedIds };
+  return {
+    html,
+    matchedIds,
+    omittedIds: omittedAll.map((node) => node.id),
+  };
 }
 
 export function findOmittedContentNodes(
@@ -437,6 +753,47 @@ export function findOmittedContentNodes(
   return parseTopology(annotatedSourceHtml).nodes.filter((node) => (
     isAnnotatedId(node.id) && !node.isEmpty && !translatedIds.has(node.id)
   ));
+}
+
+/**
+ * True when a translated block is the counterpart of a source block even
+ * without identical wording — used to anchor omitted-segment insertions next
+ * to already-translated neighbors.
+ */
+function translatedCorrespondsToSource(sourceText: string, translatedText: string): boolean {
+  if (!sourceText || !translatedText) return false;
+  if (sourceText === translatedText) return true;
+  const tokens = headingInvariantTokens(sourceText);
+  if (tokens.length > 0 && candidateHasInvariantTokens(translatedText, tokens)) return true;
+  const label = chartLabelFromSource(sourceText);
+  if (
+    label
+    && CHART_TITLE.test(sourceText)
+    && CHART_TITLE.test(translatedText)
+    && candidateCarriesChartLabel(translatedText, label)
+    && !isShortNonSentence(sourceText)
+    && !isShortNonSentence(translatedText)
+  ) {
+    return true;
+  }
+  if (POLICY_OR_LEGAL.test(sourceText) && TRANSLATED_POLICY.test(translatedText)) return true;
+  return false;
+}
+
+function findCorrespondingWorkingNode(
+  workingNodes: readonly TopologyNode[],
+  sourceNode: TopologyNode,
+): TopologyNode | undefined {
+  const sourceText = decodePlainText(sourceNode.innerHtml);
+  const byId = workingNodes.find((node) => node.id === sourceNode.id);
+  if (byId) return byId;
+  return workingNodes.find((node) => {
+    const dataO = decodePlainText(readAttribute(node.openingTag, 'data-o') ?? '');
+    const visible = decodePlainText(node.innerHtml);
+    if (!sourceText) return false;
+    if (dataO === sourceText || visible === sourceText) return true;
+    return translatedCorrespondsToSource(sourceText, visible);
+  });
 }
 
 export function applyInnerHtmlBySourceId(
@@ -459,26 +816,50 @@ export function applyInnerHtmlBySourceId(
 
   const presentIds = new Set(parseTopology(working).nodes.map((node) => node.id));
   const sourceNodes = parseTopology(annotatedSourceHtml).nodes.filter((node) => isAnnotatedId(node.id));
-  const insertions: Array<{ at: number; markup: string }> = [];
+  const insertions: Array<{ at: number; markup: string; sourceIndex: number }> = [];
   for (let index = 0; index < sourceNodes.length; index += 1) {
     const sourceNode = sourceNodes[index];
     const inner = innerHtmlById.get(sourceNode.id);
     if (inner === undefined || presentIds.has(sourceNode.id)) continue;
-    const markup = `${openingWithAlignment(sourceNode.openingTag, undefined, decodePlainText(sourceNode.innerHtml))}${escapeHtmlText(inner)}</${sourceNode.tagName}>`;
+    const sourceText = decodePlainText(sourceNode.innerHtml);
+    const markup = `${openingWithAlignment(sourceNode.openingTag, undefined, sourceText)}${escapeHtmlText(inner)}</${sourceNode.tagName}>`;
+    const workingNodes = parseTopology(working).nodes;
+    const copyThrough = workingNodes.find((node) => (
+      decodePlainText(node.innerHtml) === sourceText
+      && (!isAnnotatedId(node.id) || node.id === sourceNode.id)
+    ));
+    if (copyThrough && isUntranslatedSourceCopy(sourceText, decodePlainText(copyThrough.innerHtml))) {
+      const closeStart = elementCloseStart(copyThrough);
+      const newOpen = isAnnotatedId(copyThrough.id)
+        ? copyThrough.openingTag
+        : upsertAttribute(copyThrough.openingTag, 'data-source-id', sourceNode.id);
+      working = `${working.slice(0, copyThrough.openingIndex)}${newOpen}${escapeHtmlText(inner)}${working.slice(closeStart)}`;
+      presentIds.add(sourceNode.id);
+      continue;
+    }
     let at = -1;
     for (let previous = index - 1; previous >= 0; previous -= 1) {
-      const previousTranslated = parseTopology(working).nodes.find((node) => node.id === sourceNodes[previous].id);
+      const previousTranslated = findCorrespondingWorkingNode(workingNodes, sourceNodes[previous]);
       if (!previousTranslated) continue;
       at = elementCloseStart(previousTranslated) + findClosingTag(working, elementCloseStart(previousTranslated), previousTranslated.tagName).length;
       break;
     }
     if (at < 0) {
-      const first = parseTopology(working).nodes[0];
+      for (let next = index + 1; next < sourceNodes.length; next += 1) {
+        const nextTranslated = findCorrespondingWorkingNode(workingNodes, sourceNodes[next]);
+        if (!nextTranslated) continue;
+        at = nextTranslated.openingIndex;
+        break;
+      }
+    }
+    if (at < 0) {
+      const first = workingNodes[0];
       at = first ? first.openingIndex : working.length;
     }
-    insertions.push({ at, markup });
+    insertions.push({ at, markup, sourceIndex: index });
   }
-  for (const insertion of insertions.sort((a, b) => b.at - a.at)) {
+  // Later source indexes first at the same anchor so earlier siblings land above them.
+  for (const insertion of insertions.sort((a, b) => b.at - a.at || b.sourceIndex - a.sourceIndex)) {
     working = `${working.slice(0, insertion.at)}${insertion.markup}${working.slice(insertion.at)}`;
   }
   return working;
@@ -500,10 +881,16 @@ export function translatedContainsSourceText(
 ): boolean {
   const sourceText = decodePlainText(sourceNode.innerHtml);
   if (!sourceText) return true;
+  // Short headings such as "Chart A" often appear as substrings of nearby
+  // instructions ("Work Chart A as follows"). That is not evidence the
+  // heading itself was kept — require a whole-block match for short,
+  // non-sentence text only.
+  const requireWholeBlock = sourceText.length <= 48 && !/[.!?…]/.test(sourceText);
   return translatedNodes.some((node) => {
     const translatedText = decodePlainText(node.innerHtml);
     // Identical English copied through is not a translation of this block.
     if (!translatedText || isUntranslatedSourceCopy(sourceText, translatedText)) return false;
+    if (requireWholeBlock) return translatedText === sourceText;
     return translatedText.includes(sourceText);
   });
 }
