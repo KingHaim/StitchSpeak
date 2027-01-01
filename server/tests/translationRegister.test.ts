@@ -72,9 +72,15 @@ describe('forcesTechnicalContent', () => {
     expect(forcesTechnicalContent('*K2, p2* rep around')).toBe(true);
     expect(forcesTechnicalContent('*K6, k2tog* rep around (84 sts)')).toBe(true);
     expect(forcesTechnicalContent('5 (6, 7) skeins')).toBe(true);
+    expect(forcesTechnicalContent('Size: S (M, L)')).toBe(true);
+    expect(forcesTechnicalContent('Sizes XS (S, M, L, XL)')).toBe(true);
+    expect(forcesTechnicalContent('Talla: S (M, L)')).toBe(true);
     expect(forcesTechnicalContent('Gauge: 22 sts x 30 rows = 10 cm')).toBe(true);
     expect(forcesTechnicalContent('Slip first st wyif. M1L = lift bar, k tbl')).toBe(true);
     expect(forcesTechnicalContent('A warm everyday knit with soft ease.')).toBe(false);
+    // Capital M/S inside normal prose must not trip the letter size-list guard.
+    expect(forcesTechnicalContent('She chose Soft Merino for the sample.')).toBe(false);
+    expect(forcesTechnicalContent('A Modest silhouette with gentle ease.')).toBe(false);
   });
 });
 
@@ -104,6 +110,29 @@ describe('classifySegmentRegisters', () => {
     expect(byText.get('A warm everyday knit with soft ease through the body.')).toBe('prose');
     expect(byText.get('Materials')).toBe('technical');
     expect(byText.get('Yarn A in Coffee.')).toBe('technical');
+  });
+
+  it('does not open a title window when the first heading is Materials', () => {
+    const html = annotateSourceTopology(`<div>
+      <h2>Materials</h2>
+      <p>Any soft DK wool, colour Natural</p>
+      <p>3 skeins</p>
+    </div>`);
+
+    expect(classifySegmentRegisters(html).every((segment) => segment.register === 'technical')).toBe(true);
+    expect(registerByText(html).get('Any soft DK wool, colour Natural')).toBe('technical');
+  });
+
+  it('forces letter size lists and Size-labelled lines to technical even in the title window', () => {
+    const html = annotateSourceTopology(`<div>
+      <h1>River Cardigan</h1>
+      <p>Size: S (M, L)</p>
+      <p>A breezy layer for cool mornings.</p>
+    </div>`);
+
+    const byText = registerByText(html);
+    expect(byText.get('Size: S (M, L)')).toBe('technical');
+    expect(byText.get('A breezy layer for cool mornings.')).toBe('prose');
   });
 
   it('marks hat Brim/Crown instruction blocks as technical', () => {

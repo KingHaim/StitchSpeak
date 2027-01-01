@@ -60,8 +60,13 @@ const KNITTING_ABBREV_RE =
 /** Repeat markers `*...*` or `[...]` used as stitch repeats. */
 const REPEAT_MARKER_RE = /\*[^*\n]{1,120}\*|\[[^\]\n]{1,120}\]/;
 
-/** Multi-size list such as 5 (6, 7) or 80 (88, 96). */
-const MULTI_SIZE_LIST_RE = /\d[\d.,/]*\s*\(\s*\d/;
+/** Multi-size list such as 5 (6, 7), 80 (88, 96), or S (M, L). */
+const MULTI_SIZE_LIST_RE =
+  /(?:\d[\d.,/]*\s*\(\s*\d|\b(?:XXS|XS|S|M|L|XL|XXL|\dXL)\s*\()/iu;
+
+/** Line opens with a size label (Size/Sizes/Talla/…); always technical. */
+const SIZE_LABEL_LINE_RE =
+  /^(?:sizes?|tallas?|tailles?|gr[oö][sß]e|taglia)\b/iu;
 
 /** Glossary-style definition `M1L = ...` / `X = ...`. */
 const DEFINITION_RE = /\b[\p{L}][\p{L}\p{N}./-]{0,16}\s*=\s*\S/u;
@@ -123,12 +128,14 @@ export function isEmphasizedParagraphHeading(tagName: string, innerHtml: string)
  * repeat markers, multi-size lists, and X = definitions.
  */
 export function forcesTechnicalContent(text: string): boolean {
-  if (!text.trim()) return false;
-  if (COUNT_UNIT_RE.test(text)) return true;
-  if (KNITTING_ABBREV_RE.test(text)) return true;
-  if (REPEAT_MARKER_RE.test(text)) return true;
-  if (MULTI_SIZE_LIST_RE.test(text)) return true;
-  if (DEFINITION_RE.test(text)) return true;
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+  if (SIZE_LABEL_LINE_RE.test(trimmed)) return true;
+  if (COUNT_UNIT_RE.test(trimmed)) return true;
+  if (KNITTING_ABBREV_RE.test(trimmed)) return true;
+  if (REPEAT_MARKER_RE.test(trimmed)) return true;
+  if (MULTI_SIZE_LIST_RE.test(trimmed)) return true;
+  if (DEFINITION_RE.test(trimmed)) return true;
   return false;
 }
 
@@ -221,11 +228,11 @@ function parseRegisterNodes(html: string): ClassifiedSegment[] {
     if (node.isHeading) {
       const headingRegister = classifyHeadingRegister(node.text);
       if (!seenTitle) {
-        // Title / first heading. Opening-window paragraphs may follow until
-        // the next heading; the title itself stays technical unless it is an
-        // explicit prose heading.
+        // Title / first heading. Opening-window paragraphs follow only when
+        // this is not already a recognised technical section heading
+        // (Materials-first patterns must stay technical).
         seenTitle = true;
-        inOpeningWindow = true;
+        inOpeningWindow = headingRegister !== 'technical';
         current = headingRegister === 'prose' ? 'prose' : 'technical';
       } else {
         // Any later heading — recognised or not — ends the opening window.
