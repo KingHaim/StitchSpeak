@@ -1,7 +1,22 @@
 import { PDF_FONT_FAMILY, registerNotoSans } from './pdfFonts';
+import { readImageHeader } from './imageHeader';
+import {
+  MIN_ORPHAN_LINES,
+  MIN_WIDOW_LINES,
+  PDF_HTML_REFERENCE_WIDTH_PX,
+  PDF_PAGE_MARGIN_PT,
+  collectPdfExportBlocks,
+  floatSide,
+  getPdfImageSize,
+  isCentered,
+  planImageRow,
+  planTablePlacement,
+  planTextLinePlacement,
+  shouldForcePageBreakBefore,
+  type PdfExportBlock,
+} from './pdfLayout';
 
-const EXPORT_WIDTH_PX = 816;
-const PAGE_MARGIN_PT = 36;
+const EXPORT_WIDTH_PX = PDF_HTML_REFERENCE_WIDTH_PX;
 const EMU_PER_PIXEL = 9525;
 // US Letter with 1-inch margins has a 6.5 × 9-inch content area at 96 CSS px/in.
 // Leave some vertical breathing room so an inline image and its paragraph mark
@@ -253,7 +268,14 @@ function getImageExtension(contentType: string): string | null {
 }
 
 function base64ToBytes(base64: string): Uint8Array {
-  const binary = window.atob(base64);
+  const cleaned = base64.replace(/\s+/g, '');
+  // Prefer Buffer when present (Node / Vitest). jsdom's atob rejects some
+  // valid JPEG payloads produced by native canvas implementations.
+  const BufferCtor = (globalThis as { Buffer?: { from: (value: string, encoding: string) => Uint8Array } }).Buffer;
+  if (BufferCtor) {
+    return Uint8Array.from(BufferCtor.from(cleaned, 'base64'));
+  }
+  const binary = window.atob(cleaned);
   const bytes = new Uint8Array(binary.length);
   for (let index = 0; index < binary.length; index += 1) {
     bytes[index] = binary.charCodeAt(index);
@@ -263,7 +285,7 @@ function base64ToBytes(base64: string): Uint8Array {
 
 async function sourceToImageBytes(src: string): Promise<{ contentType: string; data: Uint8Array } | null> {
   if (src.startsWith('data:')) {
-    const match = src.match(/^data:([^;,]+)(;base64)?,(.*)$/);
+    const match = src.match(/^data:([^;,]+)(;base64)?,([\s\S]*)$/);
     if (!match) return null;
     const contentType = match[1];
     const isBase64 = Boolean(match[2]);
@@ -705,29 +727,6 @@ function headingFontSize(tag: string): number {
   }
 }
 
-function collectExportBlocks(root: Element): Element[] {
-  const blocks: Element[] = [];
-  const walk = (element: Element): void => {
-    const tag = element.tagName.toLowerCase();
-    if (tag === 'script' || tag === 'style') return;
-    if (tag === 'table' || tag === 'img' || tag === 'hr') {
-      blocks.push(element);
-      return;
-    }
-    if (/^h[1-6]$/.test(tag) || tag === 'p' || tag === 'li' || tag === 'pre' || tag === 'blockquote') {
-      blocks.push(element);
-      return;
-    }
-    if (element.children.length === 0) {
-      if (element.textContent?.trim()) blocks.push(element);
-      return;
-    }
-    Array.from(element.children).forEach(walk);
-  };
-  walk(root);
-  return blocks;
-}
-
 function decodePdfLiteral(value: string): string {
   return value
     .replace(/\\n/g, '\n')
@@ -757,7 +756,7 @@ function parseTableSpan(raw: string | null): number {
 }
 
 interface PdfTableCell {
-  text: string;
+  element: Element;
   isHeader: boolean;
   colSpan: number;
   rowSpan: number;
@@ -770,7 +769,7 @@ function buildPdfTableGrid(table: HTMLTableElement): {
   headerRowCount: number;
   columnCount: number;
 } {
-  const rows = Array.from(table.querySelectorAll('tr'));
+  const rows = Array.from(table.querySelectorAll('tr')).filter((row) => row.closest('table') === table);
   const occupancy: Array<Array<PdfTableCell | 'skip' | undefined>> = [];
 
   rows.forEach((tr, rowIndex) => {
@@ -780,9 +779,9 @@ function buildPdfTableGrid(table: HTMLTableElement): {
     for (const element of htmlCells) {
       while (occupancy[rowIndex][column] === 'skip') column += 1;
       const colSpan = parseTableSpan(element.getAttribute('colspan'));
-      const rowSpan = parseTableSpan(element.getAttribute('rowspan'));
+      const rowSpan = Math.min(parseTableSpan(element.getAttribute('rowspan')), rows.length - rowIndex);
       const cell: PdfTableCell = {
-        text: (element.textContent || '').replace(/\s+/g, ' ').trim(),
+        element,
         isHeader: element.tagName.toLowerCase() === 'th',
         colSpan,
         rowSpan,
@@ -854,7 +853,8 @@ function spansFromElement(element: Element): PdfTextSpan[] {
   const walk = (node: Node, href?: string): void => {
     if (node.nodeType === Node.TEXT_NODE) {
       const raw = node.textContent ?? '';
-      if (raw) spans.push({ text: raw, href });
+      const text = node.parentElement?.closest('pre') ? raw : raw.replace(/[ \t\r\n\f]+/g, ' ');
+      if (text) spans.push({ text, href });
       return;
     }
     if (!(node instanceof HTMLElement)) return;
@@ -862,6 +862,9 @@ function spansFromElement(element: Element): PdfTextSpan[] {
     if (tag === 'br') {
       spans.push({ text: '\n', href });
       return;
+    }
+    if (/^(?:p|div|li|h[1-6])$/.test(tag) && node !== element && spans.some((span) => span.text.trim())) {
+      spans.push({ text: '\n' });
     }
     if (tag === 'a') {
       const nextHref = node.getAttribute('href')?.trim() || href;
@@ -877,34 +880,86 @@ function spansFromElement(element: Element): PdfTextSpan[] {
   return spans;
 }
 
-async function imageDataUrl(img: HTMLImageElement): Promise<{ dataUrl: string; format: 'JPEG' | 'PNG' } | null> {
-  const src = img.getAttribute('src') || img.src;
+interface LoadedPdfImage {
+  data: Uint8Array;
+  format: 'JPEG' | 'PNG';
+  width: number;
+  height: number;
+}
+
+const MAX_RAW_PNG_BYTES = 300_000;
+const MAX_REENCODED_IMAGE_WIDTH_PX = 1600;
+const IMAGE_LOAD_TIMEOUT_MS = 10_000;
+
+function decodeImage(bytes: Uint8Array, contentType: string): Promise<HTMLImageElement | null> {
+  if (typeof URL.createObjectURL !== 'function') return Promise.resolve(null);
+  const url = URL.createObjectURL(new Blob([Uint8Array.from(bytes)], { type: contentType }));
+  return new Promise((resolve) => {
+    const image = new Image();
+    const finish = (result: HTMLImageElement | null): void => {
+      clearTimeout(timer);
+      URL.revokeObjectURL(url);
+      resolve(result);
+    };
+    const timer = setTimeout(() => finish(null), IMAGE_LOAD_TIMEOUT_MS);
+    image.onload = () => finish(image.naturalWidth > 0 && image.naturalHeight > 0 ? image : null);
+    image.onerror = () => finish(null);
+    image.src = url;
+  });
+}
+
+async function loadImageForPdf(img: HTMLImageElement): Promise<LoadedPdfImage | null> {
+  const src = img.getAttribute('src');
   if (!src) return null;
-  if (src.startsWith('data:image/jpeg') || src.startsWith('data:image/jpg')) {
-    return { dataUrl: src, format: 'JPEG' };
-  }
-  if (src.startsWith('data:image/png') && src.length < 400_000) {
-    return { dataUrl: src, format: 'PNG' };
-  }
   try {
+    const source = await sourceToImageBytes(src);
+    if (!source) return null;
+    const header = readImageHeader(source.data);
+    const raw: LoadedPdfImage | null = header
+      ? { data: source.data, format: header.format, width: header.width, height: header.height }
+      : null;
+    const embedsAsIs = header !== null
+      && (header.format === 'JPEG' ? header.orientation === 1 : source.data.length < MAX_RAW_PNG_BYTES);
+    if (raw && embedsAsIs) return raw;
+
+    // Rotated JPEGs, large PNGs and formats jsPDF cannot embed are redrawn.
+    const decoded = await decodeImage(source.data, source.contentType);
+    if (!decoded) return raw;
+    const scale = Math.min(1, MAX_REENCODED_IMAGE_WIDTH_PX / decoded.naturalWidth);
     const canvas = document.createElement('canvas');
-    const width = Math.max(1, img.naturalWidth || img.width || 400);
-    const height = Math.max(1, img.naturalHeight || img.height || 300);
-    const scale = Math.min(1, 1200 / width);
-    canvas.width = Math.max(1, Math.round(width * scale));
-    canvas.height = Math.max(1, Math.round(height * scale));
+    canvas.width = Math.max(1, Math.round(decoded.naturalWidth * scale));
+    canvas.height = Math.max(1, Math.round(decoded.naturalHeight * scale));
     const context = canvas.getContext('2d');
-    if (!context) return src.startsWith('data:image/') ? { dataUrl: src, format: 'PNG' } : null;
+    if (!context) return raw;
     context.fillStyle = '#ffffff';
     context.fillRect(0, 0, canvas.width, canvas.height);
-    context.drawImage(img, 0, 0, canvas.width, canvas.height);
-    return { dataUrl: canvas.toDataURL('image/jpeg', 0.72), format: 'JPEG' };
+    context.drawImage(decoded, 0, 0, canvas.width, canvas.height);
+    const encoded = await sourceToImageBytes(canvas.toDataURL('image/jpeg', 0.85));
+    return encoded && {
+      data: encoded.data,
+      format: 'JPEG',
+      width: decoded.naturalWidth,
+      height: decoded.naturalHeight,
+    };
   } catch {
-    return src.startsWith('data:image/') ? { dataUrl: src, format: 'PNG' } : null;
+    return null;
   }
 }
 
 type PatternPdf = InstanceType<typeof import('jspdf').jsPDF>;
+type FontWeight = 'normal' | 'bold';
+type TextLine = Array<{ text: string; href?: string; x: number }>;
+type LineBox = (lineIndex: number) => { x: number; width: number };
+
+const CAPTION_FONT_SIZE = 10;
+const TABLE_FONT_SIZE = 10;
+const TABLE_LINE_HEIGHT = TABLE_FONT_SIZE * 1.3;
+const CELL_PADDING = 5;
+const TABLE_GAP = 10;
+const IMAGE_GAP = 8;
+const HR_HEIGHT = 12;
+const LIST_INDENT = 14;
+const MAX_UNMARKED_CAPTION_LENGTH = 80;
 
 export async function buildPatternPdfBytes(html: string): Promise<Uint8Array> {
   const { jsPDF } = await import('jspdf');
@@ -919,297 +974,487 @@ export async function buildPatternPdfBytes(html: string): Promise<Uint8Array> {
   pdf.setFont(fontFamily, 'normal');
 
   const pageWidth = pdf.internal.pageSize.getWidth();
-  const pageHeight = pdf.internal.pageSize.getHeight();
-  const left = PAGE_MARGIN_PT;
-  const contentWidth = pageWidth - PAGE_MARGIN_PT * 2;
-  const top = PAGE_MARGIN_PT;
-  const bottom = pageHeight - PAGE_MARGIN_PT;
+  const left = PDF_PAGE_MARGIN_PT;
+  const top = PDF_PAGE_MARGIN_PT;
+  const bottom = pdf.internal.pageSize.getHeight() - PDF_PAGE_MARGIN_PT;
+  const contentWidth = pageWidth - PDF_PAGE_MARGIN_PT * 2;
+  const pageBodyHeight = bottom - top;
   let y = top;
+  let float: { side: 'left' | 'right'; width: number; bottom: number } | null = null;
 
   const parsed = new DOMParser().parseFromString(`<div class="pdf-pattern">${html}</div>`, 'text/html');
   const root = parsed.body.firstElementChild;
-  if (!root) {
-    return new Uint8Array(pdf.output('arraybuffer'));
-  }
+  if (!root) return new Uint8Array(pdf.output('arraybuffer'));
+
+  const loadedImages = new Map<Element, LoadedPdfImage>();
+  await Promise.all(Array.from(root.querySelectorAll('img')).map(async (img) => {
+    const loaded = await loadImageForPdf(img);
+    if (loaded) loadedImages.set(img, loaded);
+  }));
 
   const addPage = (): void => {
     pdf.addPage();
     y = top;
+    float = null;
+  };
+  const startNewPage = (): void => {
+    if (y > top) addPage();
+  };
+  const remaining = (): number => bottom - y;
+  const clearFloat = (): void => {
+    if (float) y = Math.max(y, float.bottom);
+    float = null;
   };
 
-  const ensureSpace = (needed: number): void => {
-    if (y + needed <= bottom) return;
-    addPage();
+  const drawImage = (img: Element, x: number, atY: number, width: number, height: number): void => {
+    const loaded = loadedImages.get(img);
+    if (!loaded) return;
+    try {
+      pdf.addImage(loaded.data, loaded.format, x, atY, width, height, undefined, 'FAST');
+    } catch (error) {
+      console.warn('Could not embed an image in the PDF export:', error);
+    }
   };
 
   // Inline bold/italic inside paragraphs is intentionally dropped (known limitation).
-  const writeSpans = (
-    spans: PdfTextSpan[],
-    fontSize: number,
-    weight: 'normal' | 'bold',
-    extraAfter = 6,
-  ): void => {
-    const meaningful = spans.some((span) => span.text.replace(/\s+/g, ' ').trim());
-    if (!meaningful) return;
+  const layoutLines = (spans: PdfTextSpan[], fontSize: number, weight: FontWeight, lineBox: LineBox): TextLine[] => {
+    pdf.setFont(fontFamily, weight);
+    pdf.setFontSize(fontSize);
+    const lines: TextLine[] = [];
+    let line: TextLine = [];
+    let box = lineBox(0);
+    let x = 0;
+    let space = '';
+
+    const breakLine = (): void => {
+      lines.push(line);
+      line = [];
+      x = 0;
+      space = '';
+      box = lineBox(lines.length);
+    };
+    const place = (text: string, href?: string): void => {
+      const last = line[line.length - 1];
+      if (last && last.href === href) {
+        last.text += space + text;
+        x = last.x - box.x + pdf.getTextWidth(last.text);
+      } else {
+        x += space ? pdf.getTextWidth(space) : 0;
+        line.push({ text, href, x: box.x + x });
+        x += pdf.getTextWidth(text);
+      }
+      space = '';
+    };
+
+    for (const span of spans) {
+      for (const piece of span.text.split(/(\n|[^\S\n]+)/)) {
+        if (!piece) continue;
+        if (piece === '\n') {
+          breakLine();
+        } else if (/^\s+$/.test(piece)) {
+          if (line.length > 0) space = ' ';
+        } else {
+          if (line.length > 0 && x + pdf.getTextWidth(space + piece) > box.width) breakLine();
+          let rest = piece;
+          while (line.length === 0 && pdf.getTextWidth(rest) > box.width && rest.length > 1) {
+            let count = 1;
+            while (count < rest.length && pdf.getTextWidth(rest.slice(0, count + 1)) <= box.width) count += 1;
+            place(rest.slice(0, count), span.href);
+            breakLine();
+            rest = rest.slice(count);
+          }
+          place(rest, span.href);
+        }
+      }
+    }
+    lines.push(line);
+    while (lines.length > 0 && lines[0].length === 0) lines.shift();
+    while (lines.length > 0 && lines[lines.length - 1].length === 0) lines.pop();
+    return lines;
+  };
+
+  const drawLine = (line: TextLine, x: number, lineTop: number, fontSize: number, weight: FontWeight): void => {
     pdf.setFont(fontFamily, weight);
     pdf.setFontSize(fontSize);
     pdf.setTextColor(0, 0, 0);
-    const lineHeight = fontSize * 1.35;
-
-    type Piece = { text: string; href?: string; width: number };
-    const pieces: Piece[] = [];
-    for (const span of spans) {
-      for (const part of span.text.split(/(\n)/)) {
-        if (part === '\n') {
-          pieces.push({ text: '\n', href: span.href, width: 0 });
-          continue;
-        }
-        for (const word of part.split(/(\s+)/)) {
-          if (!word) continue;
-          pieces.push({ text: word, href: span.href, width: pdf.getTextWidth(word) });
-        }
-      }
+    const baseline = lineTop + fontSize * 0.85;
+    for (const part of line) {
+      if (part.href) pdf.textWithLink(part.text, x + part.x, baseline, { url: part.href });
+      else pdf.text(part.text, x + part.x, baseline);
     }
-
-    let x = left;
-    let lineStarted = false;
-    ensureSpace(lineHeight);
-
-    const breakLine = (): void => {
-      y += lineHeight;
-      x = left;
-      lineStarted = false;
-      ensureSpace(lineHeight);
-    };
-
-    const paint = (text: string, href: string | undefined, width: number): void => {
-      const baseline = (): number => y + fontSize * 0.85;
-      const write = (value: string, atX: number): number => {
-        if (href) return pdf.textWithLink(value, atX, baseline(), { url: href });
-        pdf.text(value, atX, baseline());
-        return pdf.getTextWidth(value);
-      };
-
-      if (text === '\n') {
-        breakLine();
-        return;
-      }
-      if (/^\s+$/.test(text)) {
-        if (!lineStarted) return;
-        if (x + width > left + contentWidth) {
-          breakLine();
-          return;
-        }
-        x += width;
-        return;
-      }
-      if (lineStarted && x + width > left + contentWidth + 0.5) {
-        breakLine();
-      }
-      if (!lineStarted && width > contentWidth) {
-        let chunk = '';
-        for (const character of text) {
-          const next = chunk + character;
-          if (chunk && pdf.getTextWidth(next) > contentWidth) {
-            write(chunk, x);
-            breakLine();
-            chunk = character;
-          } else {
-            chunk = next;
-          }
-        }
-        if (chunk) {
-          x += write(chunk, x);
-          lineStarted = true;
-        }
-        return;
-      }
-      x += write(text, x);
-      lineStarted = true;
-    };
-
-    for (const piece of pieces) paint(piece.text, piece.href, piece.width);
-    y += lineHeight + extraAfter;
   };
 
-  const writeTable = (table: HTMLTableElement): void => {
-    const { cells, headerRowCount, columnCount } = buildPdfTableGrid(table);
-    if (cells.length === 0) return;
-
-    const colWidth = contentWidth / columnCount;
-    const fontSize = 10;
-    const padding = 5;
-    const lineHeight = fontSize * 1.3;
-    const minRowHeight = fontSize + padding * 2;
-
-    type PreparedRow = {
-      origins: Array<{ cell: PdfTableCell; lines: string[] } | null>;
-      lineCount: number;
-      isHeader: boolean;
+  const textStyle = (block: PdfExportBlock): {
+    spans: PdfTextSpan[]; fontSize: number; weight: FontWeight; after: number; indent: number;
+  } => {
+    const heading = block.kind === 'heading';
+    const spans = spansFromElement(block.element);
+    if (block.listItem) spans.unshift({ text: listItemPrefix(block.listItem) });
+    return {
+      spans,
+      fontSize: headingFontSize(block.element.tagName.toLowerCase()),
+      weight: heading ? 'bold' : 'normal',
+      after: heading ? 8 : 6,
+      indent: Math.max(0, block.listDepth - 1) * LIST_INDENT,
     };
+  };
 
-    const wrapCell = (text: string, span: number, bold: boolean): string[] => {
-      pdf.setFont(fontFamily, bold ? 'bold' : 'normal');
-      pdf.setFontSize(fontSize);
-      const width = Math.max(24, colWidth * span - padding * 2);
-      const lines = pdf.splitTextToSize(text || ' ', width) as string[];
-      return lines.length > 0 ? lines : [' '];
+  const measureText = (block: PdfExportBlock): { lineCount: number; lineHeight: number; height: number } => {
+    const { spans, fontSize, weight, after, indent } = textStyle(block);
+    const lineCount = layoutLines(spans, fontSize, weight, () => ({ x: indent, width: contentWidth - indent })).length;
+    const lineHeight = fontSize * 1.35;
+    return { lineCount, lineHeight, height: lineCount * lineHeight + after };
+  };
+
+  const writeText = (block: PdfExportBlock): void => {
+    const { spans, fontSize, weight, after, indent } = textStyle(block);
+    const lineHeight = fontSize * 1.35;
+    const layout = (): TextLine[] => {
+      const startY = y;
+      const beside = float;
+      return layoutLines(spans, fontSize, weight, (index) => {
+        if (!beside || startY + index * lineHeight >= beside.bottom) {
+          return { x: indent, width: contentWidth - indent };
+        }
+        const taken = beside.width + IMAGE_GAP;
+        return { x: indent + (beside.side === 'left' ? taken : 0), width: contentWidth - indent - taken };
+      });
     };
-
-    const prepared: PreparedRow[] = cells.map((row) => {
-      const origins = row.map((cell) => (
-        cell ? { cell, lines: wrapCell(cell.text, cell.colSpan, cell.isHeader) } : null
-      ));
-      return {
-        origins,
-        lineCount: Math.max(1, ...origins.map((origin) => origin?.lines.length ?? 0)),
-        isHeader: origins.some((origin) => origin?.cell.isHeader),
-      };
+    const plan = (lines: TextLine[]) => planTextLinePlacement({
+      lineCount: lines.length, lineHeight, remainingOnPage: remaining(), pageBodyHeight,
     });
 
-    const heightForLines = (count: number): number => Math.max(minRowHeight, count * lineHeight + padding * 2);
-    const remaining = (): number => bottom - y;
+    let lines = layout();
+    let placement = plan(lines);
+    if (placement.startOnNewPage) {
+      startNewPage();
+      lines = layout();
+      placement = plan(lines);
+    }
+    placement.segments.forEach((segment, index) => {
+      if (index > 0) addPage();
+      for (const line of lines.slice(segment.startLine, segment.endLine)) {
+        drawLine(line, left, y, fontSize, weight);
+        y += lineHeight;
+      }
+    });
+    if (lines.length > 0) y += after;
+  };
 
-    const drawRowSlice = (
-      rowIndex: number,
-      startLine: number,
-      endLine: number,
-      extendRowSpan: boolean,
-    ): void => {
-      const row = prepared[rowIndex];
-      const sliceLines = Math.max(1, endLine - startLine);
-      let rowHeight = heightForLines(sliceLines);
-      if (extendRowSpan) {
-        for (const origin of row.origins) {
-          if (!origin || origin.cell.rowSpan <= 1) continue;
-          let extra = 0;
-          for (let offset = 1; offset < origin.cell.rowSpan; offset += 1) {
-            const next = prepared[rowIndex + offset];
-            if (!next) break;
-            extra += heightForLines(next.lineCount);
-          }
-          rowHeight = Math.max(rowHeight, heightForLines(sliceLines) + extra);
+  const layoutImages = (block: PdfExportBlock, lead: number) => {
+    const images = block.images.filter((img) => loadedImages.has(img));
+    const captionLines = block.caption
+      ? layoutLines(spansFromElement(block.caption), CAPTION_FONT_SIZE, 'normal', () => ({ x: 0, width: contentWidth }))
+      : [];
+    const captionHeight = captionLines.length > 0 ? captionLines.length * CAPTION_FONT_SIZE * 1.35 + 6 : 0;
+    const maxHeight = Math.max(40, pageBodyHeight - lead - captionHeight - IMAGE_GAP);
+    const row = block.kind === 'image-row'
+      ? planImageRow(block.element, images, { contentWidth, pageWidth, gap: IMAGE_GAP })
+      : null;
+
+    const boxes = images.map((img, index) => {
+      const loaded = loadedImages.get(img)!;
+      if (row?.fillsSlots) {
+        const width = row.slots[index];
+        return { img, width, height: (width * loaded.height) / loaded.width };
+      }
+      return {
+        img,
+        ...getPdfImageSize(img, {
+          naturalWidth: loaded.width,
+          naturalHeight: loaded.height,
+          availableWidth: row ? row.slots[index] : contentWidth,
+          contentWidth,
+          pageWidth,
+          maxHeight: row ? Number.POSITIVE_INFINITY : maxHeight,
+        }),
+      };
+    });
+    const tallest = Math.max(0, ...boxes.map((box) => box.height));
+    const scale = tallest > maxHeight ? maxHeight / tallest : 1;
+    for (const box of boxes) {
+      box.width *= scale;
+      box.height *= scale;
+    }
+    const height = tallest * scale;
+    const width = boxes.reduce((sum, box) => sum + box.width, 0) + IMAGE_GAP * Math.max(0, boxes.length - 1);
+    return { boxes, width, height, captionLines, total: height + IMAGE_GAP + captionHeight };
+  };
+
+  const writeImages = (block: PdfExportBlock, lead: number, next: PdfExportBlock | undefined): void => {
+    const layout = layoutImages(block, lead);
+    if (layout.boxes.length === 0) {
+      const alt = block.images.map((img) => img.getAttribute('alt') ?? '').filter((text) => text && !/^IMG_\d+$/.test(text));
+      for (const element of [alt.length > 0 ? alt.join(' · ') : null, block.caption]) {
+        if (!element) continue;
+        const paragraph = typeof element === 'string' ? parsed.createElement('p') : element;
+        if (typeof element === 'string') paragraph.textContent = element;
+        writeText({ ...block, kind: 'text', element: paragraph, listItem: null, listDepth: 0 });
+      }
+      return;
+    }
+
+    // A short line straight after a photo is often its caption, even unmarked.
+    const nextText = next?.kind === 'text' && !shouldForcePageBreakBefore(block, next)
+      ? next.element.textContent?.trim() ?? ''
+      : '';
+    const tail = next && nextText && nextText.length <= MAX_UNMARKED_CAPTION_LENGTH ? measureText(next).height : 0;
+    const wanted = layout.total + (lead + layout.total + tail <= pageBodyHeight ? tail : 0);
+    if (lead === 0 && wanted > remaining() + 0.5) startNewPage();
+
+    const side = block.kind === 'image' ? floatSide(block.element) : null;
+    if (side && !block.caption && layout.width < contentWidth * 0.65) {
+      const [box] = layout.boxes;
+      drawImage(box.img, side === 'left' ? left : left + contentWidth - box.width, y, box.width, box.height);
+      float = { side, width: box.width, bottom: y + box.height + IMAGE_GAP };
+      return;
+    }
+
+    const centered = isCentered(block.element);
+    let x = left + (side === 'right' ? contentWidth - layout.width : centered ? (contentWidth - layout.width) / 2 : 0);
+    for (const box of layout.boxes) {
+      drawImage(box.img, x, y, box.width, box.height);
+      x += box.width + IMAGE_GAP;
+    }
+    y += layout.height + IMAGE_GAP;
+    for (const line of layout.captionLines) {
+      const last = line[line.length - 1];
+      pdf.setFontSize(CAPTION_FONT_SIZE);
+      const offset = centered && last ? (contentWidth - last.x - pdf.getTextWidth(last.text)) / 2 : 0;
+      drawLine(line, left + offset, y, CAPTION_FONT_SIZE, 'normal');
+      y += CAPTION_FONT_SIZE * 1.35;
+    }
+    if (layout.captionLines.length > 0) y += 6;
+  };
+
+  interface PreparedCell {
+    cell: PdfTableCell;
+    weight: FontWeight;
+    lines: TextLine[];
+    images: Array<{ img: Element; x: number; y: number; width: number; height: number }>;
+    imageHeight: number;
+    nextLine: number;
+  }
+
+  const prepareTable = (block: PdfExportBlock) => {
+    const grid = buildPdfTableGrid(block.element as HTMLTableElement);
+    const colWidth = contentWidth / grid.columnCount;
+    const cells = grid.cells.flat().filter((cell): cell is PdfTableCell => cell !== null).map((cell): PreparedCell => {
+      const width = Math.max(24, colWidth * cell.colSpan - CELL_PADDING * 2);
+      const images: PreparedCell['images'] = [];
+      let imageX = 0;
+      let imageY = 0;
+      let imageHeight = 0;
+      for (const img of Array.from(cell.element.querySelectorAll('img'))) {
+        const loaded = loadedImages.get(img);
+        if (!loaded) continue;
+        const size = getPdfImageSize(img, {
+          naturalWidth: loaded.width,
+          naturalHeight: loaded.height,
+          availableWidth: width,
+          contentWidth,
+          pageWidth,
+          maxHeight: pageBodyHeight / 2,
+        });
+        if (imageX > 0 && imageX + size.width > width) {
+          imageX = 0;
+          imageY = imageHeight;
         }
+        images.push({ img, x: imageX, y: imageY, ...size });
+        imageX += size.width + 4;
+        imageHeight = Math.max(imageHeight, imageY + size.height + 4);
       }
+      const weight: FontWeight = cell.isHeader ? 'bold' : 'normal';
+      const lines = layoutLines(spansFromElement(cell.element), TABLE_FONT_SIZE, weight, () => ({ x: 0, width }));
+      return { cell, weight, lines, images, imageHeight, nextLine: 0 };
+    });
 
-      if (row.isHeader) {
-        pdf.setFillColor(250, 246, 241);
-        pdf.rect(left, y, contentWidth, heightForLines(sliceLines), 'F');
+    const contentHeight = (cell: PreparedCell): number => (
+      cell.imageHeight + cell.lines.length * TABLE_LINE_HEIGHT + CELL_PADDING * 2
+    );
+    const rowHeights = grid.cells.map(() => TABLE_FONT_SIZE + CELL_PADDING * 2);
+    const keepWithNext = grid.cells.map(() => false);
+    for (const item of cells) {
+      if (item.cell.rowSpan === 1) {
+        rowHeights[item.cell.row] = Math.max(rowHeights[item.cell.row], contentHeight(item));
       }
+    }
+    for (const item of cells) {
+      const { row, rowSpan } = item.cell;
+      if (rowSpan === 1) continue;
+      const lastRow = row + rowSpan - 1;
+      const spanned = rowHeights.slice(row, lastRow + 1).reduce((sum, height) => sum + height, 0);
+      rowHeights[lastRow] += Math.max(0, contentHeight(item) - spanned);
+      keepWithNext.fill(true, row, lastRow);
+    }
+
+    const captionLines = block.caption
+      ? layoutLines(spansFromElement(block.caption), CAPTION_FONT_SIZE, 'bold', () => ({ x: 0, width: contentWidth }))
+      : [];
+    const captionHeight = captionLines.length > 0 ? captionLines.length * CAPTION_FONT_SIZE * 1.35 + 4 : 0;
+
+    const sum = (from: number, to: number): number => rowHeights.slice(from, to).reduce((total, h) => total + h, 0);
+    // A header that fills the table or half a page is content, not a repeatable header.
+    const headerRowCount = grid.headerRowCount < rowHeights.length && sum(0, grid.headerRowCount) <= pageBodyHeight / 2
+      ? grid.headerRowCount
+      : 0;
+    return {
+      cells, colWidth, rowHeights, keepWithNext, headerRowCount, captionLines, captionHeight, sum,
+      height: captionHeight + sum(0, rowHeights.length),
+    };
+  };
+
+  const planTable = (table: ReturnType<typeof prepareTable>, room: number, mustStartHere: boolean) => planTablePlacement({
+    rowHeights: table.rowHeights,
+    headerRowCount: table.headerRowCount,
+    keepWithNext: table.keepWithNext,
+    remainingOnPage: room - table.captionHeight,
+    pageBodyHeight: pageBodyHeight - table.captionHeight,
+    mustStartHere,
+  });
+
+  const writeTable = (block: PdfExportBlock, lead: number): void => {
+    const table = prepareTable(block);
+    if (table.cells.length === 0) return;
+
+    const drawCell = (item: PreparedCell, atY: number, height: number, lineCount: number): void => {
+      const x = left + item.cell.col * table.colWidth;
       pdf.setDrawColor(180, 160, 145);
       pdf.setLineWidth(0.4);
-      pdf.setTextColor(0, 0, 0);
-
-      row.origins.forEach((origin) => {
-        if (!origin) return;
-        const x = left + origin.cell.col * colWidth;
-        const width = origin.cell.colSpan * colWidth;
-        const boxHeight = extendRowSpan && origin.cell.rowSpan > 1
-          ? rowHeight
-          : heightForLines(sliceLines);
-        if (origin.cell.isHeader) {
-          pdf.setFillColor(250, 246, 241);
-          pdf.rect(x, y, width, boxHeight, 'F');
+      if (item.cell.isHeader) pdf.setFillColor(250, 246, 241);
+      pdf.rect(x, atY, item.cell.colSpan * table.colWidth, height, item.cell.isHeader ? 'FD' : 'S');
+      let textY = atY + CELL_PADDING;
+      if (item.nextLine === 0 && item.images.length > 0) {
+        for (const image of item.images) {
+          drawImage(image.img, x + CELL_PADDING + image.x, textY + image.y, image.width, image.height);
         }
-        pdf.rect(x, y, width, boxHeight);
-        pdf.setFont(fontFamily, origin.cell.isHeader ? 'bold' : 'normal');
-        pdf.setFontSize(fontSize);
-        origin.lines.slice(startLine, endLine).forEach((line, lineIndex) => {
-          pdf.text(line, x + padding, y + padding + fontSize * 0.85 + lineIndex * lineHeight);
-        });
-      });
-      y += heightForLines(sliceLines);
+        textY += item.imageHeight;
+      }
+      for (const line of item.lines.slice(item.nextLine, item.nextLine + lineCount)) {
+        drawLine(line, x + CELL_PADDING, textY, TABLE_FONT_SIZE, item.weight);
+        textY += TABLE_LINE_HEIGHT;
+      }
+      item.nextLine += lineCount;
     };
 
-    const headerHeight = prepared
-      .slice(0, headerRowCount)
-      .reduce((sum, row) => sum + heightForLines(row.lineCount), 0);
-    const maxBodyOnPage = Math.max(minRowHeight, bottom - top - headerHeight);
+    const drawRows = (start: number, end: number): void => {
+      for (const item of table.cells) {
+        const { row, rowSpan } = item.cell;
+        const from = Math.max(row, start);
+        const to = Math.min(row + rowSpan, end);
+        if (from >= to) continue;
+        if (row >= start) item.nextLine = 0;
+        const height = table.sum(from, to);
+        const imageHeight = item.nextLine === 0 ? item.imageHeight : 0;
+        const fits = Math.max(0, Math.floor((height - CELL_PADDING * 2 - imageHeight + 0.5) / TABLE_LINE_HEIGHT));
+        const left = item.lines.length - item.nextLine;
+        drawCell(item, y + table.sum(start, from), height, to === row + rowSpan ? left : Math.min(left, fits));
+      }
+      y += table.sum(start, end);
+    };
 
-    const drawHeader = (): void => {
-      for (let rowIndex = 0; rowIndex < headerRowCount; rowIndex += 1) {
-        const row = prepared[rowIndex];
-        if (y + heightForLines(row.lineCount) > bottom) addPage();
-        drawRowSlice(rowIndex, 0, row.lineCount, true);
+    // Last resort for one row that is taller than a page on its own.
+    const drawSplitRow = (rowIndex: number): void => {
+      const items = table.cells.filter((item) => item.cell.row === rowIndex);
+      const tallestImage = Math.max(0, ...items.map((item) => item.imageHeight));
+      if (tallestImage + TABLE_LINE_HEIGHT + CELL_PADDING * 2 > remaining()) addPage();
+      let first = true;
+      while (first || items.some((item) => item.nextLine < item.lines.length)) {
+        if (!first) addPage();
+        const slices = items.map((item) => {
+          const imageHeight = first ? item.imageHeight : 0;
+          const fits = Math.floor((remaining() - CELL_PADDING * 2 - imageHeight) / TABLE_LINE_HEIGHT);
+          const count = Math.min(item.lines.length - item.nextLine, Math.max(1, fits));
+          return { item, count, height: imageHeight + count * TABLE_LINE_HEIGHT + CELL_PADDING * 2 };
+        });
+        const height = Math.max(...slices.map((slice) => slice.height));
+        for (const slice of slices) drawCell(slice.item, y, height, slice.count);
+        y += height;
+        first = false;
       }
     };
 
-    if (headerRowCount > 0 && y + headerHeight + minRowHeight > bottom) addPage();
-    if (headerRowCount > 0) drawHeader();
+    const plan = planTable(table, remaining(), lead > 0);
+    if (plan.startOnNewPage) startNewPage();
+    for (const line of table.captionLines) {
+      drawLine(line, left, y, CAPTION_FONT_SIZE, 'bold');
+      y += CAPTION_FONT_SIZE * 1.35;
+    }
+    if (table.captionLines.length > 0) y += 4;
 
-    for (let rowIndex = headerRowCount; rowIndex < prepared.length; rowIndex += 1) {
-      const row = prepared[rowIndex];
-      let line = 0;
-      while (line < row.lineCount) {
-        if (remaining() < minRowHeight) {
-          addPage();
-          if (headerRowCount > 0) drawHeader();
+    plan.segments.forEach((segment, index) => {
+      if (index > 0) addPage();
+      if (index === 0 || segment.repeatHeader) drawRows(0, table.headerRowCount);
+      const height = table.sum(segment.bodyStart, segment.bodyEnd);
+      if (segment.bodyEnd - segment.bodyStart === 1 && height > remaining() + 0.5) drawSplitRow(segment.bodyStart);
+      else drawRows(segment.bodyStart, segment.bodyEnd);
+    });
+    y += TABLE_GAP;
+  };
+
+  /** Height that must follow a heading on the same page. */
+  const leadingHeight = (block: PdfExportBlock, headings: number): number => {
+    if (block.kind === 'hr') return HR_HEIGHT;
+    if (block.kind === 'image' || block.kind === 'image-row') return layoutImages(block, headings).total;
+    if (block.kind === 'table') {
+      const table = prepareTable(block);
+      if (headings + table.height <= pageBodyHeight) return table.height;
+      const { segments } = planTable(table, pageBodyHeight - headings, true);
+      const firstRow = segments[0]?.bodyStart ?? 0;
+      let end = firstRow + 1;
+      while (end < (segments[0]?.bodyEnd ?? 0) && table.keepWithNext[end - 1]) end += 1;
+      return table.captionHeight + table.sum(0, table.headerRowCount) + table.sum(firstRow, end);
+    }
+    const { lineCount, lineHeight } = measureText(block);
+    return (lineCount < MIN_ORPHAN_LINES + MIN_WIDOW_LINES ? lineCount : MIN_ORPHAN_LINES) * lineHeight;
+  };
+
+  const blocks = collectPdfExportBlocks(root);
+  const handledBreaks = new Set<number>();
+  let headingRunEnd = 0;
+  let lead = 0;
+
+  blocks.forEach((block, index) => {
+    if (block.kind !== 'text') clearFloat();
+    if (!handledBreaks.has(index) && shouldForcePageBreakBefore(blocks[index - 1] ?? null, block)) startNewPage();
+
+    if (block.kind === 'heading' && index >= headingRunEnd) {
+      let end = index + 1;
+      let follower: PdfExportBlock | undefined;
+      for (; end < blocks.length; end += 1) {
+        const candidate = blocks[end];
+        if (shouldForcePageBreakBefore(blocks[end - 1], candidate)) {
+          // Break before the heading instead of stranding it. A heading that
+          // opens its page keeps an explicit break, as on a title page.
+          if (y === top && candidate.pageBreakBefore) break;
+          startNewPage();
+          handledBreaks.add(end);
         }
-        const available = Math.min(remaining(), line === 0 ? remaining() : maxBodyOnPage);
-        const maxLines = Math.max(1, Math.floor((available - padding * 2) / lineHeight));
-        const take = Math.min(row.lineCount - line, maxLines);
-        const fullRow = line === 0 && take === row.lineCount;
-        const rowSpanFits = fullRow && row.origins.every((origin) => {
-          if (!origin || origin.cell.rowSpan <= 1) return true;
-          let needed = 0;
-          for (let offset = 1; offset < origin.cell.rowSpan; offset += 1) {
-            const next = prepared[rowIndex + offset];
-            if (!next) return false;
-            needed += heightForLines(next.lineCount);
-          }
-          return remaining() >= heightForLines(row.lineCount) + needed;
-        });
-        drawRowSlice(rowIndex, line, line + take, rowSpanFits);
-        line += take;
+        if (candidate.kind !== 'heading') {
+          follower = candidate;
+          break;
+        }
       }
+      headingRunEnd = end;
+      const headings = blocks.slice(index, end).reduce((sum, heading) => sum + measureText(heading).height, 0);
+      if (headings + (follower ? leadingHeight(follower, headings) : 0) > remaining() + 0.5) startNewPage();
+      lead = follower ? headings : 0;
     }
-    y += 10;
-  };
 
-  const writeImage = async (img: HTMLImageElement): Promise<void> => {
-    const encoded = await imageDataUrl(img);
-    if (!encoded) return;
-    const width = Math.min(contentWidth, 420);
-    const naturalWidth = img.naturalWidth || img.width || width;
-    const naturalHeight = img.naturalHeight || img.height || width * 0.6;
-    const height = width * (naturalHeight / Math.max(1, naturalWidth));
-    ensureSpace(height + 8);
-    try {
-      pdf.addImage(encoded.dataUrl, encoded.format, left, y, width, height, undefined, 'FAST');
-      y += height + 10;
-    } catch {
-      writeSpans([{ text: img.getAttribute('alt') || '' }], 10, 'normal');
-    }
-  };
-
-  for (const block of collectExportBlocks(root)) {
-    const tag = block.tagName.toLowerCase();
-    if (tag === 'hr') {
-      ensureSpace(12);
+    if (block.kind === 'heading' || block.kind === 'text') {
+      writeText(block);
+    } else if (block.kind === 'hr') {
+      if (remaining() < HR_HEIGHT) addPage();
       pdf.setDrawColor(232, 221, 211);
       pdf.line(left, y + 4, left + contentWidth, y + 4);
-      y += 12;
-      continue;
+      y += HR_HEIGHT;
+    } else if (block.kind === 'table') {
+      writeTable(block, lead);
+    } else {
+      writeImages(block, lead, blocks[index + 1]);
     }
-    if (tag === 'table') {
-      writeTable(block as HTMLTableElement);
-      continue;
-    }
-    if (tag === 'img') {
-      await writeImage(block as HTMLImageElement);
-      continue;
-    }
-    const nestedImages = Array.from(block.querySelectorAll('img'));
-    const weight: 'normal' | 'bold' = /^h[1-6]$/.test(tag) ? 'bold' : 'normal';
-    const fontSize = headingFontSize(tag);
-    const prefix = tag === 'li' ? listItemPrefix(block) : '';
-    const spans = spansFromElement(block);
-    if (prefix) spans.unshift({ text: prefix });
-    writeSpans(spans, fontSize, weight, /^h[1-6]$/.test(tag) ? 8 : 6);
-    for (const img of nestedImages) {
-      await writeImage(img);
-    }
-  }
+    if (block.kind !== 'heading') lead = 0;
+  });
 
   return new Uint8Array(pdf.output('arraybuffer'));
 }
