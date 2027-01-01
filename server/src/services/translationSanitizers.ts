@@ -7,8 +7,18 @@ function mapVisibleText(html: string, transform: (text: string) => string): stri
 
 function isKnittingRepeatAsteriskPair(inner: string): boolean {
   const trimmed = inner.trim().toLocaleLowerCase();
-  return trimmed === 'to' || trimmed === 'à' || trimmed === 'a'
-    || /\b(?:repeat|répéter|rep|rép)\b/i.test(inner);
+  if (trimmed === 'to' || trimmed === 'à' || trimmed === 'a') return true;
+  if (/\b(?:repeat|répéter|rep|rép|repetir)\b/i.test(inner)) return true;
+  // Compact stitch runs such as *3D, 1R* or *K2, yo* — digits/abbreviations,
+  // not prose emphasis.
+  if (/\d/.test(inner)) return true;
+  if (
+    /(?:^|[\s,;/])(?:k|p|yo|sl|ssk|cdd|sts?|d|r|h|end|env|m|pto?s?)\d*/i.test(inner)
+    && inner.length <= 48
+  ) {
+    return true;
+  }
+  return false;
 }
 
 function sanitizeMarkdownText(text: string): string {
@@ -27,6 +37,83 @@ function sanitizeMarkdownText(text: string): string {
 /** Restore the locked French repeat wording when asterisks were dropped. */
 export function restoreFrenchRepeatAsterisksInHtml(html: string): string {
   return mapVisibleText(html, (text) => text.replace(/répéter de à/gi, 'répéter de * à *'));
+}
+
+function countAsterisks(value: string): number {
+  return (value.match(/\*/g) ?? []).length;
+}
+
+function restorePairedAsterisksFromSource(source: string, translated: string): string {
+  let next = translated
+    .replace(/répéter de à/gi, 'répéter de * à *')
+    .replace(/repetir de a(?!\s*\*)/gi, 'repetir de * a *');
+  if (countAsterisks(next) >= countAsterisks(source)) return next;
+
+  for (const match of source.matchAll(/(?<!\*)\*([^*\n]+)\*(?!\*)/g)) {
+    const inner = match[1].trim();
+    if (!inner || !isKnittingRepeatAsteriskPair(inner)) continue;
+    if (next.includes(`*${inner}*`)) continue;
+    if (next.includes(inner)) {
+      next = next.replace(inner, `*${inner}*`);
+      continue;
+    }
+    // Model may have localized stitch letters inside the run (*3D, 1R*).
+    const loose = inner
+      .replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      .replace(/[KPD]/gi, '[\\p{L}]');
+    const looseMatch = next.match(new RegExp(loose, 'u'));
+    if (looseMatch && !next.includes(`*${looseMatch[0]}*`)) {
+      next = next.replace(looseMatch[0], `*${looseMatch[0]}*`);
+    }
+  }
+  return next;
+}
+
+export interface RepeatMarkerRestoreResult {
+  html: string;
+  warnings: Array<{ code: 'LANGUAGE_QA_REVIEW'; message: string }>;
+}
+
+/**
+ * Language-agnostic post-check: compare knitting-repeat asterisk counts with
+ * data-o and restore paired markers when the translation dropped them.
+ * Leftover count mismatches are flagged for review (brackets/†/§/# are left
+ * untouched — only asterisk stitch-repeat markers are rewritten here).
+ */
+export function restoreRepeatMarkersInHtml(html: string): RepeatMarkerRestoreResult {
+  const warnings: RepeatMarkerRestoreResult['warnings'] = [];
+  const next = html.replace(
+    /<(p|h[1-6]|li|th|td|blockquote)(\s[^>]*)?>([\s\S]*?)<\/\1>/gi,
+    (full, tag: string, attrs = '', inner: string) => {
+      const dataO = readAttribute(attrs, 'data-o');
+      if (dataO == null) return full;
+      const source = decodeEntities(dataO);
+      if (!source.includes('*')) return full;
+
+      const parts = inner.split(/(<[^>]*>)/);
+      let changed = false;
+      for (let index = 0; index < parts.length; index += 1) {
+        if (parts[index].startsWith('<')) continue;
+        const restored = restorePairedAsterisksFromSource(source, parts[index]);
+        if (restored !== parts[index]) {
+          parts[index] = restored;
+          changed = true;
+        }
+      }
+      const restoredInner = parts.join('');
+      const visible = restoredInner.replace(/<[^>]+>/g, '');
+      if (countAsterisks(visible) < countAsterisks(source)) {
+        warnings.push({
+          code: 'LANGUAGE_QA_REVIEW',
+          message: `A knitting-repeat asterisk marker is missing versus the source ("${source.length > 60 ? `${source.slice(0, 57)}…` : source}"); review * † § # and bracket markers.`,
+        });
+      }
+      return changed || restoredInner !== inner
+        ? `<${tag}${attrs}>${restoredInner}</${tag}>`
+        : full;
+    },
+  );
+  return { html: next, warnings };
 }
 
 export function sanitizeMarkdownArtifactsInHtml(html: string): string {

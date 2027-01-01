@@ -369,10 +369,35 @@ export interface DocumentProjectionResult {
 }
 
 /**
+ * Headings, chart titles, legal/policy prose, and numeric stitch lines must
+ * never ship as silent English copy-through — the omitted-segment retry needs
+ * them. Short product names such as a yarn colour stay matched.
+ */
+export function shouldRetryUntranslatedCopy(
+  tagName: string,
+  sourceText: string,
+): boolean {
+  if (!sourceText.trim()) return false;
+  if (/^h[1-4]$/i.test(tagName)) return true;
+  if (/\b(?:chart|gr[aá]fico|copyright|all rights reserved|unauthorized|reproduction|policy|terms of (?:use|service)|privacy|©)\b/i.test(sourceText)) {
+    return true;
+  }
+  if (/\d/.test(sourceText) && /[\p{L}]/u.test(sourceText)) return true;
+  if (/\b(?:knit|purl|cast|bind|row|rows|round|rounds|stitch|stitches|repeat|work|slip|yarn|marker|sleeve|neck|body)\b/i.test(sourceText)) {
+    return true;
+  }
+  return sourceText.length > 80;
+}
+
+/**
  * Rebuild the translation on the annotated source skeleton: every source id
  * and heading tag is kept, and translated inner HTML is copied on when we can
  * match by data-source-id or by data-o text. Unmatched content blocks stay as
  * source text so they can be re-translated instead of silently dropped.
+ *
+ * Always keeps the source skeleton — even when few ids match — so chart
+ * headings, policy/copyright paragraphs, and other dropped blocks cannot
+ * vanish just because the model rebuilt tables or charts.
  */
 export function projectTranslationOntoSource(
   annotatedSourceHtml: string,
@@ -392,18 +417,21 @@ export function projectTranslationOntoSource(
     translated: claimTranslatedNode(sourceNode, indexes, used),
   }));
   const matchedIds = replacements
-    .filter(({ translated }) => translated && decodePlainText(translated.innerHtml))
+    .filter(({ sourceNode, translated }) => {
+      if (!translated) return false;
+      const sourceText = decodePlainText(sourceNode.innerHtml);
+      const translatedText = decodePlainText(translated.innerHtml);
+      if (!translatedText) return false;
+      // Copied-through English is not a successful match for craft content.
+      if (
+        isUntranslatedSourceCopy(sourceText, translatedText)
+        && shouldRetryUntranslatedCopy(sourceNode.tagName, sourceText)
+      ) {
+        return false;
+      }
+      return true;
+    })
     .map(({ sourceNode }) => sourceNode.id);
-  const hitRate = matchedIds.length / annotatedSource.length;
-  if (hitRate < 0.5) {
-    return {
-      html: restoreSourceHeadingLevels(annotatedSourceHtml, translatedHtml),
-      matchedIds,
-      omittedIds: annotatedSource
-        .filter((node) => !matchedIds.includes(node.id) && !node.isEmpty)
-        .map((node) => node.id),
-    };
-  }
 
   let html = annotatedSourceHtml;
   for (const { sourceNode, translated } of [...replacements].sort(
@@ -411,7 +439,15 @@ export function projectTranslationOntoSource(
   )) {
     const sourceText = decodePlainText(sourceNode.innerHtml);
     const translatedText = translated ? decodePlainText(translated.innerHtml) : '';
-    const newInner = translated && translatedText ? translated.innerHtml : sourceNode.innerHtml;
+    const copyThrough = Boolean(
+      translated
+      && translatedText
+      && isUntranslatedSourceCopy(sourceText, translatedText)
+      && shouldRetryUntranslatedCopy(sourceNode.tagName, sourceText),
+    );
+    const newInner = translated && translatedText && !copyThrough
+      ? translated.innerHtml
+      : sourceNode.innerHtml;
     const newOpen = openingWithAlignment(sourceNode.openingTag, translated, sourceText);
     const closeStart = elementCloseStart(sourceNode);
     html = `${html.slice(0, sourceNode.openingIndex)}${newOpen}${newInner}${html.slice(closeStart)}`;
@@ -420,7 +456,13 @@ export function projectTranslationOntoSource(
   const omittedIds = replacements
     .filter(({ sourceNode, translated }) => {
       if (sourceNode.isEmpty) return false;
-      return !translated || !decodePlainText(translated.innerHtml);
+      const sourceText = decodePlainText(sourceNode.innerHtml);
+      const translatedText = translated ? decodePlainText(translated.innerHtml) : '';
+      if (!translated || !translatedText) return true;
+      return (
+        isUntranslatedSourceCopy(sourceText, translatedText)
+        && shouldRetryUntranslatedCopy(sourceNode.tagName, sourceText)
+      );
     })
     .map(({ sourceNode }) => sourceNode.id);
 
@@ -500,10 +542,16 @@ export function translatedContainsSourceText(
 ): boolean {
   const sourceText = decodePlainText(sourceNode.innerHtml);
   if (!sourceText) return true;
+  // Short headings such as "Chart A" often appear as substrings of nearby
+  // instructions ("Work Chart A as follows"). That is not evidence the
+  // heading itself was kept — require a whole-block match for short,
+  // non-sentence text only.
+  const requireWholeBlock = sourceText.length <= 48 && !/[.!?…]/.test(sourceText);
   return translatedNodes.some((node) => {
     const translatedText = decodePlainText(node.innerHtml);
     // Identical English copied through is not a translation of this block.
     if (!translatedText || isUntranslatedSourceCopy(sourceText, translatedText)) return false;
+    if (requireWholeBlock) return translatedText === sourceText;
     return translatedText.includes(sourceText);
   });
 }

@@ -123,6 +123,21 @@ describe('translation topology', () => {
     expect(auditTranslatedTopology(source, repaired).some((warning) => warning.code === 'MISSING_ELEMENT')).toBe(false);
   });
 
+  it('always keeps the source skeleton even when fewer than half the ids match', () => {
+    const source = annotateSourceTopology(`<div>
+      <h3>Chart A</h3><h3>Chart A</h3><h3>Chart A</h3>
+      <p>One</p><p>Two</p><p>Three</p>
+      <p>Copyright © 2024 Example. All rights reserved.</p>
+    </div>`);
+    const translated = '<div><p data-source-id="src-4">Uno</p></div>';
+    const projected = projectTranslationOntoSource(source, translated);
+
+    expect(projected.html).toContain('Chart A');
+    expect(projected.html).toMatch(/All rights reserved/);
+    expect(projected.html.match(/<h3\b[^>]*>Chart A<\/h3>/g)?.length).toBe(3);
+    expect(projected.omittedIds.length).toBeGreaterThan(3);
+  });
+
   it('does not treat identical English copy-through as a present translation', () => {
     expect(translatedContainsSourceText(
       { innerHtml: 'Work the lace panel.' },

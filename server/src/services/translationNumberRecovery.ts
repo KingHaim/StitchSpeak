@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { getOpenAIClient } from './openaiClient.js';
 import { TECH_EDIT_MODEL } from './techEdit.js';
 import { PRICING } from './pricing.js';
-import type { TranslationTopologyWarning } from './translationTopology.js';
+import { isUntranslatedSourceCopy, type TranslationTopologyWarning } from './translationTopology.js';
 import {
   applySegmentTextRepairs,
   collectUnrestorableNumberDrift,
@@ -264,7 +264,10 @@ export async function recoverTranslatedNumberFidelity(
       if (!text) continue;
       // Acceptance gate: the retry text must carry exactly the source's
       // canonical number and unit sequences, or it never touches the document.
+      // Verbatim English copy-through is not a translation even when numbers
+      // match — reject it so size-run stitch words cannot stay in English.
       if (!textMatchesNumberSkeleton(drift.sourceText, text)) continue;
+      if (isUntranslatedSourceCopy(drift.sourceText, text)) continue;
       verified.push({ drift, text });
       failingByKey.delete(repair.id);
     }

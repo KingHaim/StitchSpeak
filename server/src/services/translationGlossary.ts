@@ -519,6 +519,108 @@ function rewriteAlignedInnerHtml(
 }
 
 /**
+ * Locked abbreviations used on numeric size-run / stitch-count lines. Full
+ * glossary auto-repair skips these short tokens, but a line like
+ * "K (12) 6 (7) 8 sts" must still localize the stitch letters while keeping
+ * every number — even when the whole line was copied through in English.
+ */
+type StitchAbbrevReplacement = string | ((match: string) => string);
+
+const NUMERIC_LINE_STITCH_ABBREVS: Record<string, Array<[RegExp, StitchAbbrevReplacement]>> = {
+  es: [
+    [/(?<![\p{L}\p{N}])sts?(?![\p{L}\p{N}])/giu, (match) => (match.toLowerCase() === 'sts' ? 'pts' : 'pt')],
+    [/(?<![\p{L}\p{N}])K(?![\p{L}\p{N}])/gu, 'D'],
+    [/(?<![\p{L}\p{N}])P(?![\p{L}\p{N}])/gu, 'R'],
+    [/(?<![\p{L}\p{N}])yo(?![\p{L}\p{N}])/giu, 'H'],
+  ],
+  fr: [
+    [/(?<![\p{L}\p{N}])sts?(?![\p{L}\p{N}])/giu, 'm'],
+    [/(?<![\p{L}\p{N}])K(?![\p{L}\p{N}])/gu, 'end'],
+    [/(?<![\p{L}\p{N}])P(?![\p{L}\p{N}])/gu, 'env'],
+    [/(?<![\p{L}\p{N}])yo(?![\p{L}\p{N}])/giu, 'jeté'],
+  ],
+};
+
+const MEASUREMENT_UNIT_WORDS = new Set([
+  'cm', 'mm', 'm', 'in', 'inch', 'inches', 'g', 'kg', 'oz', 'yd', 'yds', 'yard', 'yards', 'pts', 'pt',
+]);
+
+function isNumericHeavyInstruction(text: string): boolean {
+  if (!/\d/.test(text)) return false;
+  const letters = text.match(/[\p{L}]+/gu) ?? [];
+  const digits = text.match(/\d+/g) ?? [];
+  if (digits.length === 0) return false;
+  // Pure measurement cells such as "50 g" / "84 cm" are not stitch instructions.
+  if (letters.length > 0 && letters.every((word) => MEASUREMENT_UNIT_WORDS.has(word.toLocaleLowerCase()))) {
+    return false;
+  }
+  return letters.length <= Math.max(6, digits.length + 2);
+}
+
+function applyNumericLineStitchAbbrevs(text: string, targetCode: string): string {
+  const rules = NUMERIC_LINE_STITCH_ABBREVS[targetCode];
+  if (!rules) return text;
+  let next = text;
+  for (const [pattern, replacement] of rules) {
+    next = next.replace(pattern, replacement as (substring: string) => string);
+  }
+  return next;
+}
+
+/**
+ * Deterministic repair for numeric-heavy size-run lines that still carry
+ * English stitch letters (K/P/sts/yo). Runs even on copy-through English so
+ * the number verifier's KEEP path cannot leave the whole line untranslated.
+ */
+export function repairNumericSizeRunStitchTerms(
+  html: string,
+  targetLanguage: string,
+): { html: string; repairedCount: number } {
+  const targetCode = resolveGlossaryLanguage(targetLanguage);
+  if (!targetCode || targetCode === 'en' || !NUMERIC_LINE_STITCH_ABBREVS[targetCode]) {
+    return { html, repairedCount: 0 };
+  }
+
+  const rewritten = rewriteAlignedInnerHtml(html, (innerHtml, sourceText, translatedText) => {
+    if (!isNumericHeavyInstruction(sourceText) && !isNumericHeavyInstruction(translatedText)) {
+      return null;
+    }
+    const next = applyNumericLineStitchAbbrevs(innerHtml, targetCode);
+    return next !== innerHtml ? next : null;
+  });
+  return { html: rewritten.html, repairedCount: rewritten.rewriteCount };
+}
+
+/**
+ * Aligned blocks that are still identical English after repair — especially
+ * numeric size runs and chart/policy lines — surface as UNTRANSLATED_ELEMENT.
+ */
+export function findUntranslatedAlignedElements(
+  html: string,
+  targetLanguage: string,
+): TranslationTopologyWarning[] {
+  const targetCode = resolveGlossaryLanguage(targetLanguage);
+  if (!targetCode || targetCode === 'en') return [];
+
+  const warnings: TranslationTopologyWarning[] = [];
+  for (const segment of extractAlignedSegments(html)) {
+    if (!isUntranslatedSourceCopy(segment.sourceText, segment.translatedText)) continue;
+    if (!segment.sourceText.trim()) continue;
+    const looksCraft = isNumericHeavyInstruction(segment.sourceText)
+      || /\b(?:chart|copyright|policy|knit(?:ting)?|purl|cast|bind|row|rows|round|rounds|stitch(?:es)?|repeat|work|continue|lace|panel)\b/i.test(segment.sourceText)
+      || /(?<![\p{L}\p{N}])[KP](?![\p{L}\p{N}])/u.test(segment.sourceText)
+      || segment.sourceText.length > 80;
+    if (!looksCraft) continue;
+    warnings.push({
+      code: 'UNTRANSLATED_ELEMENT',
+      ...(segment.sourceId ? { sourceId: segment.sourceId } : {}),
+      message: `${segment.sourceId ?? 'segment'} was not translated; source text remains: "${excerpt(segment.sourceText)}".`,
+    });
+  }
+  return warnings;
+}
+
+/**
  * Deterministic locked-term repair: replace leftover English craft terms with
  * the locked target form inside already-aligned segments, then let the audit
  * report only residual issues. Skips yarn-weight "lace", French continue
@@ -546,6 +648,7 @@ export function repairTranslatedGlossary(
   const rewritten = rewriteAlignedInnerHtml(html, (innerHtml, sourceText, translatedText) => {
     // Copied-through English is not a translation — leave it for the
     // UNTRANSLATED_ELEMENT review warning instead of mixing locked terms in.
+    // Numeric size-run stitch letters are repaired separately.
     if (isUntranslatedSourceCopy(sourceText, translatedText)) return null;
     let next = innerHtml;
     let changed = false;

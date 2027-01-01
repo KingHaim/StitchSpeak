@@ -21,7 +21,7 @@ describe('translation output sanitizers', () => {
   });
 
   it('keeps knitting repeat asterisks instead of turning them into emphasis', () => {
-    const html = '<p>répéter de * à *; * k2tog, yo; repeat from *</p>';
+    const html = '<p>répéter de * à *; * k2tog, yo; repeat from *; *3D, 1R*</p>';
     expect(sanitizeMarkdownArtifactsInHtml(html)).toBe(html);
   });
 
