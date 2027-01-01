@@ -38,8 +38,9 @@ export const AnalyticsConsentBanner: React.FC = () => {
           <p id="analytics-consent-copy" className="mt-1 text-xs leading-relaxed text-on-surface-variant">
             We use PostHog in the EU for product analytics. If you accept, we may also
             record signed-in sessions and send your account email and name. We do not
-            send card details or pattern files. The sign-in cookie is strictly necessary
-            and does not need this consent.{' '}
+            send card details or pattern files. Vercel Web Analytics is cookieless,
+            stores nothing on your device, and does not need this consent; the sign-in
+            cookie is strictly necessary and also does not need it.{' '}
             <a
               href="https://stitchspeak.com/privacy.html"
               className="underline underline-offset-2 hover:text-on-surface"

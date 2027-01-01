@@ -23,9 +23,16 @@ describe('legal identity pages', () => {
     }
   });
 
-  it('names PostHog in the privacy subprocessors section', () => {
+  it('names PostHog and cookieless Vercel Web Analytics in the privacy policy', () => {
     expect(privacy).toContain('<h2>9. Sharing and subprocessors</h2>');
-    expect(privacy).toContain('PostHog (EU, eu.i.posthog.com)');
-    expect(privacy).toContain('Last updated: October 4, 2026');
+    expect(privacy).toMatch(/PostHog\s*\(EU, eu\.i\.posthog\.com\)/);
+    expect(privacy).toMatch(/Railway and Vercel for hosting,\s*Vercel for web\s*analytics/);
+    expect(privacy).toMatch(
+      /We use Vercel Web Analytics, which is cookieless and does\s*not track people across sites\./,
+    );
+    expect(privacy).toMatch(
+      /PostHog product\s*analytics and session recording still run only after you consent\./,
+    );
+    expect(privacy).toContain('Last updated: December 29, 2026');
   });
 });
