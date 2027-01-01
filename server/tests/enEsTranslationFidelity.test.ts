@@ -249,6 +249,179 @@ describe('EN→ES fidelity — dropped Chart A headings and policy/copyright', (
     expect(result.warnings.length).toBeGreaterThan(0);
   });
 
+  const PARTIAL_SOURCE = `<div>
+      <h2>Cedar Ridge Pullover</h2>
+      <p>Cast on 20 stitches and work in stockinette.</p>
+      <h3>Sizes</h3>
+      <p>S (M) L (XL)</p>
+      <h3>Chart A</h3>
+      <p>Work Chart A as follows for every size.</p>
+      <p>Copyright © 2024 Cedar Ridge Designs. All rights reserved.</p>
+    </div>`;
+
+  const assertNoEnglishLeftovers = (html: string) => {
+    const visible = html.replace(/<[^>]+>/g, ' ');
+    expect(visible).not.toMatch(/Cedar Ridge Pullover/);
+    expect(visible).not.toMatch(/\bSizes\b/);
+    expect(visible).not.toMatch(/\bChart A\b/);
+    expect(visible).not.toMatch(/Work Chart A as follows/);
+    expect(visible).not.toMatch(/All rights reserved/);
+    expect(visible).not.toMatch(/Cast on 20 stitches/);
+  };
+
+  it('partial drop of Chart A + copyright retries only those blocks and restores Gráfico A once', async () => {
+    const source = annotateSourceTopology(PARTIAL_SOURCE);
+    const fakeModel = `<div>
+      <h2>Jersey Cedar Ridge</h2>
+      <p>Monta 20 puntos y trabaja en punto jersey.</p>
+      <h3>Tallas</h3>
+      <p>S (M) L (XL)</p>
+      <p>Trabaja el Gráfico A como se indica para cada talla.</p>
+    </div>`;
+
+    const projected = projectTranslationOntoSource(source, fakeModel);
+    expect(projected.contentFallback).toBe(true);
+    const omittedTexts = projected.omittedIds.map((id) => (
+      source.match(new RegExp(`data-source-id="${id}"[^>]*>([^<]*)`))?.[1] ?? ''
+    ));
+    expect(omittedTexts.some((text) => /^Chart A$/i.test(text))).toBe(true);
+    expect(omittedTexts.some((text) => /Copyright/i.test(text))).toBe(true);
+    expect(omittedTexts.some((text) => /Cedar Ridge Pullover/i.test(text))).toBe(false);
+    expect(omittedTexts.some((text) => /^Sizes$/i.test(text))).toBe(false);
+    expect(omittedTexts.some((text) => /Work Chart A/i.test(text))).toBe(false);
+
+    const result = await runOmittedSegmentRetry({
+      html: projected.html,
+      annotatedSourceHtml: source,
+      omittedIds: projected.omittedIds,
+      remainingMs: 60_000,
+      language: 'Spanish',
+      contentFallback: true,
+      missingSegmentRetry: async (segments) => new Map(segments.map((segment) => {
+        if (/^Chart A$/i.test(segment.sourceText)) return [segment.id, 'Gráfico A'];
+        if (/Copyright/i.test(segment.sourceText)) {
+          return [segment.id, '© 2024 Cedar Ridge Designs. Todos los derechos reservados.'];
+        }
+        return [segment.id, segment.sourceText];
+      })),
+    });
+
+    expect(result.html.match(/Jersey Cedar Ridge/g)?.length ?? 0).toBe(1);
+    expect(result.html.match(/Tallas/g)?.length ?? 0).toBe(1);
+    expect(result.html.match(/<h3[^>]*>Gráfico A<\/h3>/g)?.length ?? 0).toBe(1);
+    expect(result.html.match(/Todos los derechos reservados/g)?.length ?? 0).toBe(1);
+    const chartHeadingAt = result.html.search(/<h3[^>]*>Gráfico A<\/h3>/);
+    const order = [
+      result.html.indexOf('Jersey Cedar Ridge'),
+      result.html.indexOf('Tallas'),
+      chartHeadingAt,
+      result.html.indexOf('Trabaja el Gráfico A'),
+      result.html.indexOf('Todos los derechos reservados'),
+    ];
+    expect(order.every((index) => index >= 0)).toBe(true);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
+    assertNoEnglishLeftovers(result.html);
+    expect(result.warnings).toEqual([]);
+  });
+
+  it('partial drop with a throwing retry never inserts English duplicates', async () => {
+    const source = annotateSourceTopology(PARTIAL_SOURCE);
+    const fakeModel = `<div>
+      <h2>Jersey Cedar Ridge</h2>
+      <p>Monta 20 puntos y trabaja en punto jersey.</p>
+      <h3>Tallas</h3>
+      <p>S (M) L (XL)</p>
+      <p>Trabaja el Gráfico A como se indica para cada talla.</p>
+    </div>`;
+    const projected = projectTranslationOntoSource(source, fakeModel);
+    const result = await runOmittedSegmentRetry({
+      html: projected.html,
+      annotatedSourceHtml: source,
+      omittedIds: projected.omittedIds,
+      remainingMs: 60_000,
+      language: 'Spanish',
+      contentFallback: true,
+      missingSegmentRetry: async () => {
+        throw new Error('simulated omitted-segment retry failure');
+      },
+    });
+
+    expect(result.html.match(/Jersey Cedar Ridge/g)?.length ?? 0).toBe(1);
+    expect(result.html.match(/Tallas/g)?.length ?? 0).toBe(1);
+    expect(result.html.match(/<h2[^>]*>/g)?.length ?? 0).toBe(1);
+    expect(result.html.match(/<h3[^>]*>/g)?.length ?? 0).toBe(1);
+    assertNoEnglishLeftovers(result.html);
+    expect(result.warnings.some((warning) => (
+      warning.code === 'UNTRANSLATED_ELEMENT' && /Chart A/.test(warning.message)
+    ))).toBe(true);
+  });
+
+  it('treats p>strong title lines as headings and does not duplicate them when Chart A is missing', async () => {
+    const source = annotateSourceTopology(PARTIAL_SOURCE);
+    const fakeModel = `<div>
+      <p><strong>Jersey Cedar Ridge</strong></p>
+      <p>Monta 20 puntos y trabaja en punto jersey.</p>
+      <p><strong>Tallas</strong></p>
+      <p>S (M) L (XL)</p>
+      <p>Trabaja el Gráfico A como se indica para cada talla.</p>
+      <p>© 2024 Cedar Ridge Designs. Todos los derechos reservados.</p>
+    </div>`;
+
+    const projected = projectTranslationOntoSource(source, fakeModel);
+    expect(projected.contentFallback).toBe(true);
+    const omittedTexts = projected.omittedIds.map((id) => (
+      source.match(new RegExp(`data-source-id="${id}"[^>]*>([^<]*)`))?.[1] ?? ''
+    ));
+    expect(omittedTexts.some((text) => /^Chart A$/i.test(text))).toBe(true);
+    expect(omittedTexts.some((text) => /Cedar Ridge Pullover/i.test(text))).toBe(false);
+    expect(omittedTexts.some((text) => /^Sizes$/i.test(text))).toBe(false);
+    expect(omittedTexts.some((text) => /Copyright/i.test(text))).toBe(false);
+
+    const ok = await runOmittedSegmentRetry({
+      html: projected.html,
+      annotatedSourceHtml: source,
+      omittedIds: projected.omittedIds,
+      remainingMs: 60_000,
+      language: 'Spanish',
+      contentFallback: true,
+      missingSegmentRetry: async (segments) => new Map(segments.map((segment) => {
+        if (/^Chart A$/i.test(segment.sourceText)) return [segment.id, 'Gráfico A'];
+        return [segment.id, segment.sourceText];
+      })),
+    });
+    expect(ok.html.match(/Jersey Cedar Ridge/g)?.length ?? 0).toBe(1);
+    expect(ok.html.match(/Tallas/g)?.length ?? 0).toBe(1);
+    expect(ok.html.match(/Gráfico A/g)?.length ?? 0).toBeGreaterThanOrEqual(1);
+    expect(ok.html.match(/<h3[^>]*>Gráfico A<\/h3>/g)?.length ?? 0).toBe(1);
+    const okVisible = ok.html.replace(/<[^>]+>/g, ' ');
+    const okOrder = [
+      okVisible.indexOf('Jersey Cedar Ridge'),
+      okVisible.indexOf('Tallas'),
+      okVisible.indexOf('Gráfico A'),
+    ];
+    expect(okOrder.every((index) => index >= 0)).toBe(true);
+    expect([...okOrder].sort((a, b) => a - b)).toEqual(okOrder);
+    assertNoEnglishLeftovers(ok.html);
+
+    const failed = await runOmittedSegmentRetry({
+      html: projected.html,
+      annotatedSourceHtml: source,
+      omittedIds: projected.omittedIds,
+      remainingMs: 60_000,
+      language: 'Spanish',
+      contentFallback: true,
+      missingSegmentRetry: async () => {
+        throw new Error('simulated omitted-segment retry failure');
+      },
+    });
+    expect(failed.html.match(/Jersey Cedar Ridge/g)?.length ?? 0).toBe(1);
+    expect(failed.html.match(/Tallas/g)?.length ?? 0).toBe(1);
+    assertNoEnglishLeftovers(failed.html);
+    expect(failed.warnings.some((warning) => (
+      warning.code === 'UNTRANSLATED_ELEMENT' && /Chart A/.test(warning.message)
+    ))).toBe(true);
+  });
+
   it('does not treat a short Chart A heading as present merely because another block mentions it', () => {
     expect(translatedContainsSourceText(
       { innerHtml: 'Chart A' },
@@ -295,6 +468,9 @@ describe('EN→ES fidelity — dropped Chart A headings and policy/copyright', (
       source,
       '<div><h2 data-source-id="src-1">Jersey Cedar Ridge</h2></div>',
     );
+    expect(projected.omittedIds.some((id) => /Chart A/i.test(
+      source.match(new RegExp(`data-source-id="${id}"[^>]*>([^<]*)`))?.[1] ?? '',
+    ))).toBe(true);
     const result = await runOmittedSegmentRetry({
       html: projected.html,
       annotatedSourceHtml: source,
@@ -303,8 +479,10 @@ describe('EN→ES fidelity — dropped Chart A headings and policy/copyright', (
       language: 'Spanish',
       contentFallback: projected.contentFallback === true,
     });
-    expect(result.html).toContain('Chart A');
-    expect(result.html).toMatch(/All rights reserved/);
+    // Content-fallback never inserts English leftovers — warn only.
+    const visible = result.html.replace(/<[^>]+>/g, ' ');
+    expect(visible).not.toMatch(/\bChart A\b/);
+    expect(visible).not.toMatch(/All rights reserved/);
     expect(result.warnings.some((warning) => (
       warning.code === 'UNTRANSLATED_ELEMENT' && /Chart A/.test(warning.message)
     ))).toBe(true);
