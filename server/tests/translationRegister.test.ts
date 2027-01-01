@@ -6,6 +6,8 @@ import {
   classifySegmentRegisters,
   createProseRegisterRules,
   detectProseWordEchoes,
+  forcesTechnicalContent,
+  isEmphasizedParagraphHeading,
   stripSegmentRegisterAttributes,
 } from '../src/services/translationRegister';
 import { annotateSourceTopology } from '../src/services/translationTopology';
@@ -13,6 +15,12 @@ import {
   createDocumentSystemInstruction,
   createSystemInstruction,
 } from '../src/services/gemini';
+
+function registerByText(html: string): Map<string, string> {
+  return new Map(
+    classifySegmentRegisters(html).map((segment) => [segment.text, segment.register]),
+  );
+}
 
 describe('classifyHeadingRegister', () => {
   it.each([
@@ -22,10 +30,11 @@ describe('classifyHeadingRegister', () => {
     ['Intro', 'prose'],
     ['Introduction', 'prose'],
     ['Designer notes', 'prose'],
-    ['Notes', 'prose'],
+    ["Designer's notes", 'prose'],
     ['Notas del diseñador', 'prose'],
     ['Beschreibung', 'prose'],
     ['Introduzione', 'prose'],
+    ['Story', 'prose'],
     ['Materials', 'technical'],
     ['Materials Needed', 'technical'],
     ['Gauge', 'technical'],
@@ -37,79 +46,158 @@ describe('classifyHeadingRegister', () => {
     ['Charts', 'technical'],
     ['Finishing', 'technical'],
     ['Pattern', 'technical'],
+    ['Notes', 'technical'],
+    ['Note', 'technical'],
+    ['Notas', 'technical'],
+    ['Hinweise', 'technical'],
+    ['Appunti', 'technical'],
+    ['Remarques', 'technical'],
   ] as const)('classifies %s as %s', (heading, register) => {
     expect(classifyHeadingRegister(heading)).toBe(register);
   });
 
-  it('returns null for unsure headings so the document classifier can fall back', () => {
+  it('returns null for unsure headings so the document classifier treats them as technical', () => {
     expect(classifyHeadingRegister('Lazos Sweater & Vest')).toBeNull();
     expect(classifyHeadingRegister('Baby & Toddler')).toBeNull();
+    expect(classifyHeadingRegister('Brim')).toBeNull();
+    expect(classifyHeadingRegister('Crown')).toBeNull();
+    expect(classifyHeadingRegister('Yarn & Needles')).toBeNull();
+    expect(classifyHeadingRegister('Gauge / Tension')).toBeNull();
+  });
+});
+
+describe('forcesTechnicalContent', () => {
+  it('detects counts, abbreviations, repeats, multi-size lists, and definitions', () => {
+    expect(forcesTechnicalContent('CO 96 sts.')).toBe(true);
+    expect(forcesTechnicalContent('*K2, p2* rep around')).toBe(true);
+    expect(forcesTechnicalContent('*K6, k2tog* rep around (84 sts)')).toBe(true);
+    expect(forcesTechnicalContent('5 (6, 7) skeins')).toBe(true);
+    expect(forcesTechnicalContent('Gauge: 22 sts x 30 rows = 10 cm')).toBe(true);
+    expect(forcesTechnicalContent('Slip first st wyif. M1L = lift bar, k tbl')).toBe(true);
+    expect(forcesTechnicalContent('A warm everyday knit with soft ease.')).toBe(false);
+  });
+});
+
+describe('isEmphasizedParagraphHeading', () => {
+  it('detects <p><strong>…</strong></p> faux headings', () => {
+    expect(isEmphasizedParagraphHeading('p', '<strong>Materials</strong>')).toBe(true);
+    expect(isEmphasizedParagraphHeading('p', '<b>Gauge / Tension</b>')).toBe(true);
+    expect(isEmphasizedParagraphHeading('p', '<strong>Materials</strong> and more text')).toBe(false);
+    expect(isEmphasizedParagraphHeading('h2', '<strong>Materials</strong>')).toBe(false);
   });
 });
 
 describe('classifySegmentRegisters', () => {
-  it('marks opening blurb and description as prose, materials onward as technical', () => {
+  it('keeps a real intro paragraph and About this pattern as prose', () => {
     const html = annotateSourceTopology(`<div>
       <h1>Lazos Sweater</h1>
       <p>This charming sweater features a delightful colour work pattern.</p>
-      <h2>Description</h2>
+      <h2>About this pattern</h2>
       <p>A warm everyday knit with soft ease through the body.</p>
       <h2>Materials</h2>
-      <p>Yarn A: 4 skeins.</p>
-      <h2>Gauge</h2>
-      <p>20 sts = 10 cm.</p>
-      <h2>Instructions</h2>
-      <p>Cast on 80 (88, 96) sts.</p>
+      <p>Yarn A in Coffee.</p>
     </div>`);
 
-    const byText = new Map(
-      classifySegmentRegisters(html).map((segment) => [segment.text, segment.register]),
-    );
-
+    const byText = registerByText(html);
     expect(byText.get('This charming sweater features a delightful colour work pattern.')).toBe('prose');
-    expect(byText.get('Description')).toBe('prose');
+    expect(byText.get('About this pattern')).toBe('prose');
     expect(byText.get('A warm everyday knit with soft ease through the body.')).toBe('prose');
     expect(byText.get('Materials')).toBe('technical');
-    expect(byText.get('Yarn A: 4 skeins.')).toBe('technical');
-    expect(byText.get('Gauge')).toBe('technical');
-    expect(byText.get('20 sts = 10 cm.')).toBe('technical');
-    expect(byText.get('Cast on 80 (88, 96) sts.')).toBe('technical');
+    expect(byText.get('Yarn A in Coffee.')).toBe('technical');
+  });
+
+  it('marks hat Brim/Crown instruction blocks as technical', () => {
+    const html = annotateSourceTopology(`<div>
+      <h1>River Hat</h1>
+      <h2>Brim</h2>
+      <p>CO 96 sts. *K2, p2* rep around.</p>
+      <h2>Crown</h2>
+      <p>*K6, k2tog* rep around (84 sts).</p>
+    </div>`);
+
+    const classified = classifySegmentRegisters(html);
+    expect(classified.every((segment) => segment.register === 'technical')).toBe(true);
+    expect(registerByText(html).get('CO 96 sts. *K2, p2* rep around.')).toBe('technical');
+    expect(registerByText(html).get('*K6, k2tog* rep around (84 sts).')).toBe('technical');
+  });
+
+  it('treats strong-paragraph Materials headings and gauge copy as technical', () => {
+    const html = annotateSourceTopology(`<div>
+      <h1>Cardigan</h1>
+      <p><strong>Materials</strong></p>
+      <p>5 (6, 7) skeins</p>
+      <p>Gauge: 22 sts x 30 rows = 10 cm</p>
+    </div>`);
+
+    const classified = classifySegmentRegisters(html);
+    expect(classified.find((segment) => segment.text === 'Materials')?.isHeading).toBe(true);
+    expect(classified.every((segment) => segment.register === 'technical')).toBe(true);
+  });
+
+  it('treats compound Yarn & Needles and Gauge / Tension headings as technical', () => {
+    const html = annotateSourceTopology(`<div>
+      <h1>Pullover</h1>
+      <h2>Yarn & Needles</h2>
+      <p>Choose a soft DK yarn.</p>
+      <h2>Gauge / Tension</h2>
+      <p>Work a blocked swatch before starting.</p>
+    </div>`);
+
+    expect(classifySegmentRegisters(html).every((segment) => segment.register === 'technical')).toBe(true);
+  });
+
+  it('treats bare Notes with abbreviations as technical', () => {
+    const html = annotateSourceTopology(`<div>
+      <h1>Mittens</h1>
+      <h2>Notes</h2>
+      <p>Slip first st of every row wyif. M1L = lift bar, k tbl.</p>
+    </div>`);
+
+    const byText = registerByText(html);
+    expect(byText.get('Notes')).toBe('technical');
+    expect(byText.get('Slip first st of every row wyif. M1L = lift bar, k tbl.')).toBe('technical');
   });
 
   it('treats designer notes as prose even after technical sections', () => {
     const html = annotateSourceTopology(`<div>
       <h2>Materials</h2>
-      <p>3 skeins.</p>
+      <p>Three skeins of soft wool.</p>
       <h2>Designer notes</h2>
       <p>I designed this for breezy spring walks.</p>
       <h2>Finishing</h2>
-      <p>Weave in ends.</p>
+      <p>Weave in ends neatly.</p>
     </div>`);
 
     const classified = classifySegmentRegisters(html);
     expect(classified.find((segment) => segment.text === 'Designer notes')?.register).toBe('prose');
     expect(classified.find((segment) => segment.text === 'I designed this for breezy spring walks.')?.register).toBe('prose');
-    expect(classified.find((segment) => segment.text === 'Weave in ends.')?.register).toBe('technical');
+    expect(classified.find((segment) => segment.text === 'Weave in ends neatly.')?.register).toBe('technical');
   });
 
-  it('falls back to technical for unsure mid-document headings', () => {
+  it('ends the opening window at any later heading, including unknown ones', () => {
     const html = annotateSourceTopology(`<div>
-      <h2>Materials</h2>
-      <p>2 skeins.</p>
+      <h1>Soft Cardigan</h1>
+      <p>A breezy layer for cool mornings.</p>
       <h2>Left Front Quirk</h2>
-      <p>Work as for right front.</p>
+      <p>Work as for right front with mirrored shaping.</p>
     </div>`);
 
-    expect(
-      classifySegmentRegisters(html).find((segment) => segment.text === 'Work as for right front.')?.register,
-    ).toBe('technical');
+    const byText = registerByText(html);
+    expect(byText.get('A breezy layer for cool mornings.')).toBe('prose');
+    expect(byText.get('Left Front Quirk')).toBe('technical');
+    expect(byText.get('Work as for right front with mirrored shaping.')).toBe('technical');
   });
 
-  it('always classifies table cells as technical', () => {
-    const html = annotateSourceTopology(
-      '<div><h2>Description</h2><p>Soft blurb.</p><table><tr><th>Size</th><td>Newborn</td></tr></table></div>',
-    );
+  it('always classifies list items and table cells as technical', () => {
+    const html = annotateSourceTopology(`<div>
+      <h2>About this pattern</h2>
+      <p>Soft blurb about the design.</p>
+      <ul><li>Cast on tips from the designer.</li></ul>
+      <table><tr><th>Size</th><td>Newborn</td></tr></table>
+    </div>`);
     const classified = classifySegmentRegisters(html);
+    expect(classified.find((segment) => segment.text === 'Soft blurb about the design.')?.register).toBe('prose');
+    expect(classified.find((segment) => segment.text === 'Cast on tips from the designer.')?.register).toBe('technical');
     expect(classified.find((segment) => segment.text === 'Size')?.register).toBe('technical');
     expect(classified.find((segment) => segment.text === 'Newborn')?.register).toBe('technical');
   });
@@ -121,13 +209,13 @@ describe('annotateSegmentRegister', () => {
       <h2>Description</h2>
       <p>A soft everyday cardigan.</p>
       <h2>Materials</h2>
-      <p>4 skeins.</p>
+      <p>Four skeins of merino.</p>
     </div>`));
 
     expect(annotated).toMatch(/<h2 data-source-id="src-\d+" data-register="prose">Description<\/h2>/);
     expect(annotated).toMatch(/<p data-source-id="src-\d+" data-register="prose">A soft everyday cardigan\.<\/p>/);
     expect(annotated).toMatch(/<h2 data-source-id="src-\d+" data-register="technical">Materials<\/h2>/);
-    expect(annotated).toMatch(/<p data-source-id="src-\d+" data-register="technical">4 skeins\.<\/p>/);
+    expect(annotated).toMatch(/<p data-source-id="src-\d+" data-register="technical">Four skeins of merino\.<\/p>/);
   });
 
   it('strips data-register from delivered HTML', () => {
@@ -172,8 +260,20 @@ describe('auditProseWordEchoes', () => {
     expect(warnings.map((warning) => warning.sourceId).sort()).toEqual(['seg-2', 'seg-6']);
     expect(warnings.some((warning) => /encantador/.test(warning.message))).toBe(true);
     expect(warnings.some((warning) => /muestra/.test(warning.message))).toBe(true);
-    // Technical repeated wording stays quiet.
     expect(warnings.some((warning) => warning.sourceId === 'seg-4')).toBe(false);
+  });
+
+  it('prefers an existing data-register label over re-classifying translated HTML', () => {
+    const html = `<div>
+      <h2 data-seg="1" data-register="technical">Descripción</h2>
+      <p data-seg="2" data-register="technical">Este encantador jersey presenta un patrón de jacquard encantador.</p>
+      <h2 data-seg="3" data-register="prose">Notas del diseñador</h2>
+      <p data-seg="4" data-register="prose">La muestra se muestra con orgullo.</p>
+    </div>`;
+
+    const warnings = auditProseWordEchoes(html);
+    expect(warnings.map((warning) => warning.sourceId)).toEqual(['seg-4']);
+    expect(warnings.some((warning) => warning.sourceId === 'seg-2')).toBe(false);
   });
 });
 
@@ -183,13 +283,15 @@ describe('Gemini prose register prompts', () => {
     ['document', createDocumentSystemInstruction('Spanish', 'English')],
   ])('gives %s translation the prose register rules without loosening technical fidelity', (_kind, prompt) => {
     expect(prompt).toContain('PROSE vs TECHNICAL REGISTER');
+    expect(prompt).toContain('Default to TECHNICAL');
     expect(prompt).toContain('native knitwear designer');
     expect(prompt).toContain('encantador … encantador');
     expect(prompt).toContain('la muestra se muestra');
     expect(prompt).toContain('presenta');
     expect(prompt).toContain('Locked glossary terms still apply');
+    expect(prompt).toContain('If a stitch count, knitting abbreviation, size list, or repeat marker appears inside a prose segment, follow the TECHNICAL rules');
     expect(prompt).toContain('Do not loosen numbers, sizes, abbreviations, repeat markers, or instruction wording for fluency');
-    // Existing technical rules remain intact.
+    expect(prompt).not.toContain('opening paragraphs before the first technical heading');
     expect(prompt).toContain('SIZE FORMAT PRESERVATION');
     expect(prompt).toMatch(/teje 2 puntos juntos del derecho/);
   });

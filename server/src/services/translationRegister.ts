@@ -5,8 +5,8 @@ import type { TranslationTopologyWarning } from './translationTopology.js';
  * - prose: intro, description, designer notes, title blurb, marketing/story
  * - technical: materials, gauge, sizes, abbreviations, instructions, charts, finishing
  *
- * Unsure → technical. Never fails a job; prose word-echo findings are soft
- * review warnings only.
+ * Default is technical. Prose only when positively marked. Content guards always
+ * win. Never fails a job; prose word-echo findings are soft review warnings only.
  */
 
 export type SegmentRegister = 'prose' | 'technical';
@@ -20,21 +20,25 @@ export interface ClassifiedSegment {
   openingIndex: number;
   openingTag: string;
   openingEnd: number;
+  innerHtml: string;
 }
 
 const TOPOLOGY_TAGS = 'h1|h2|h3|h4|p|li|th|td';
 
-/** Headings that open a descriptive / marketing prose section (EN/ES/FR/DE/IT). */
+/** Explicit descriptive / marketing prose headings only (EN/ES/FR/DE/IT). */
 const DESIGNER_NOTE_QUALIFIER =
   "(?:designer(?:'s)?|del diseñador|du designer|des designers?|del designer)";
 const PROSE_HEADING_RE = new RegExp(
-  `^(?:(?:${DESIGNER_NOTE_QUALIFIER}\\s+)?(?:notes?|notas?|note|hinweise?|appunti)(?:\\s+${DESIGNER_NOTE_QUALIFIER})?|about(?:\\s+this\\s+pattern)?|acerca\\s+de(?:\\s+este\\s+patr[oó]n)?|sobre\\s+este\\s+patr[oó]n|à\\s+propos(?:\\s+de\\s+ce\\s+modèle)?|über\\s+dieses\\s+muster|informazioni\\s+sul\\s+modello|intro(?:duction)?|introducci[oó]n|einleitung|introduzione|descriptions?|descripci[oó]n|beschreibung|descrizione|story|historia|histoire|geschichte|storia|overview|resumen|r[eé]sum[eé]|[uü]berblick|panoramica|inspiration|inspiraci[oó]n|ispirazione|the\\s+design|el\\s+dise[nñ]o|le\\s+design|das\\s+design|il\\s+design)$`,
+  `^(?:${DESIGNER_NOTE_QUALIFIER}\\s+(?:notes?|notas?|note|hinweise?|appunti|remarques?)|(?:notes?|notas?|note|hinweise?|appunti|remarques?)\\s+${DESIGNER_NOTE_QUALIFIER}|about(?:\\s+this\\s+pattern)?|acerca\\s+de(?:\\s+este\\s+patr[oó]n)?|sobre\\s+este\\s+patr[oó]n|à\\s+propos(?:\\s+de\\s+ce\\s+modèle)?|über\\s+dieses\\s+muster|informazioni\\s+sul\\s+modello|intro(?:duction)?|introducci[oó]n|einleitung|introduzione|descriptions?|descripci[oó]n|beschreibung|descrizione|story|historia|histoire|geschichte|storia|overview|resumen|r[eé]sum[eé]|[uü]berblick|panoramica|inspiration|inspiraci[oó]n|ispirazione|the\\s+design|el\\s+dise[nñ]o|le\\s+design|das\\s+design|il\\s+design)$`,
   'iu',
 );
 
-/** Headings that open a technical / instructional section (EN/ES/FR/DE/IT). */
+/**
+ * Recognised technical section headings (EN/ES/FR/DE/IT), including bare Notes
+ * variants. Unknown headings are also treated as technical by the classifier.
+ */
 const TECHNICAL_HEADING_RE =
-  /^(?:materials?(?:\s+needed)?|materiales?(?:\s+necesarios)?|mat[eé]riel|materialien|materiali|yarn|hilo|laine|fil(?:s)?|garn|filo|needles?|agujas?|aiguilles?|nadeln|ferri|gauge|tension|tensi[oó]n|muestra(?:\s+de\s+tensi[oó]n)?|maschenprobe|campione|sizes?|sizing|finished\s+measurements?|tallas?|tailles?|gr[oö][sß]en|taglie|misure|abbreviations?|abreviaturas?|abr[eé]viations?|abk[uü]rzungen|abbreviazioni|(?:special\s+)?stitches?|puntos?(?:\s+especiales)?|mailles?(?:\s+sp[eé]ciales)?|maschen|punti|(?:pattern\s+)?instructions?|instrucciones?|anleitung(?:en)?|istruzioni|(?:stitch\s+)?charts?|gr[aá]ficos?|diagramme?s?|diagramme|schemi?|legend|leyenda|l[eé]gende|legende|legenda|finishing|acabado|acabados|finitions?|fertigstellung|finitura|construction|construcci[oó]n|costruzione|schematic|esquema|sch[eé]ma|techniques?|t[eé]cnicas?|techniken|body|cuerpo|corps|rumpf|corpo|sleeves?|mangas?|manches?|ärmel|maniche|yoke|canes[uú]|empi[eè]cement|passe|collar|cuello|col|kragen|collo|neck(?:band|line)?|escote|encolure|halsausschnitt|scollatura|cast\s*on|montar(?:\s+puntos)?|montage|anschlag|avvio|bind\s*off|cast\s*off|rematar|rabattre|abketten|chiudere|pattern|patr[oó]n|modèle|muster|modello)$/iu;
+  /^(?:materials?(?:\s+needed)?|materiales?(?:\s+necesarios)?|mat[eé]riel|materialien|materiali|yarn|hilo|laine|fil(?:s)?|garn|filo|needles?|agujas?|aiguilles?|nadeln|ferri|gauge|tension|tensi[oó]n|muestra(?:\s+de\s+tensi[oó]n)?|maschenprobe|campione|sizes?|sizing|finished\s+measurements?|tallas?|tailles?|gr[oö][sß]en|taglie|misure|abbreviations?|abreviaturas?|abr[eé]viations?|abk[uü]rzungen|abbreviazioni|(?:special\s+)?stitches?|puntos?(?:\s+especiales)?|mailles?(?:\s+sp[eé]ciales)?|maschen|punti|(?:pattern\s+)?instructions?|instrucciones?|anleitung(?:en)?|istruzioni|(?:stitch\s+)?charts?|gr[aá]ficos?|diagramme?s?|diagramme|schemi?|legend|leyenda|l[eé]gende|legende|legenda|finishing|acabado|acabados|finitions?|fertigstellung|finitura|construction|construcci[oó]n|costruzione|schematic|esquema|sch[eé]ma|techniques?|t[eé]cnicas?|techniken|body|cuerpo|corps|rumpf|corpo|sleeves?|mangas?|manches?|ärmel|maniche|yoke|canes[uú]|empi[eè]cement|passe|collar|cuello|col|kragen|collo|neck(?:band|line)?|escote|encolure|halsausschnitt|scollatura|cast\s*on|montar(?:\s+puntos)?|montage|anschlag|avvio|bind\s*off|cast\s*off|rematar|rabattre|abketten|chiudere|pattern|patr[oó]n|modèle|muster|modello|notes?|notas?|note|hinweise?|appunti|remarques?)$/iu;
 
 const FUNCTION_WORDS = new Set([
   'about', 'after', 'again', 'also', 'antes', 'auch', 'avec', 'como', 'con',
@@ -44,6 +48,23 @@ const FUNCTION_WORDS = new Set([
   'this', 'todo', 'tous', 'tout', 'über', 'una', 'une', 'uno', 'unter',
   'upon', 'very', 'von', 'wenn', 'when', 'wird', 'with', 'zum',
 ]);
+
+/** Stitch/size counts: digit beside a craft unit. */
+const COUNT_UNIT_RE =
+  /(?:\d+(?:[.,]\d+)?\s*(?:sts?|stitches?|rows?|rnds?|rounds?|cm|mm|in|ins|g|m|yds?|yards?)\b|\b(?:sts?|stitches?|rows?|rnds?|rounds?|cm|mm|in|ins|g|m|yds?|yards?)\s*\d+(?:[.,]\d+)?)/iu;
+
+/** Common knitting abbreviations and k/p+digit forms. */
+const KNITTING_ABBREV_RE =
+  /\b(?:k2tog|ssk|skp|sk2p|s2kp|cdd|yo|m1(?:[lr]|p[lr])?|pm|sm|co|bo|rep|rnd|tbl|wyif|wyib|kfb|pfb|sl\d*|psso|[kp]\d+)\b/iu;
+
+/** Repeat markers `*...*` or `[...]` used as stitch repeats. */
+const REPEAT_MARKER_RE = /\*[^*\n]{1,120}\*|\[[^\]\n]{1,120}\]/;
+
+/** Multi-size list such as 5 (6, 7) or 80 (88, 96). */
+const MULTI_SIZE_LIST_RE = /\d[\d.,/]*\s*\(\s*\d/;
+
+/** Glossary-style definition `M1L = ...` / `X = ...`. */
+const DEFINITION_RE = /\b[\p{L}][\p{L}\p{N}./-]{0,16}\s*=\s*\S/u;
 
 function decodePlainText(value: string): string {
   return value
@@ -86,12 +107,41 @@ function normalizeHeadingLabel(text: string): string {
 }
 
 /**
- * Classify a heading label. Unsure → null (caller falls back to technical).
+ * True for PDF/DOCX faux headings: a paragraph whose entire content is one
+ * bold/strong run.
+ */
+export function isEmphasizedParagraphHeading(tagName: string, innerHtml: string): boolean {
+  if (tagName !== 'p') return false;
+  const trimmed = innerHtml.trim();
+  if (!/^<(strong|b)\b[^>]*>[\s\S]*<\/\1\s*>$/i.test(trimmed)) return false;
+  const text = decodePlainText(trimmed);
+  return text.length > 0 && text.length <= 120;
+}
+
+/**
+ * Content that must never receive prose fluency rules — counts, abbreviations,
+ * repeat markers, multi-size lists, and X = definitions.
+ */
+export function forcesTechnicalContent(text: string): boolean {
+  if (!text.trim()) return false;
+  if (COUNT_UNIT_RE.test(text)) return true;
+  if (KNITTING_ABBREV_RE.test(text)) return true;
+  if (REPEAT_MARKER_RE.test(text)) return true;
+  if (MULTI_SIZE_LIST_RE.test(text)) return true;
+  if (DEFINITION_RE.test(text)) return true;
+  return false;
+}
+
+/**
+ * Classify a heading label.
+ * - explicit prose heading → 'prose'
+ * - recognised technical (incl. bare Notes) → 'technical'
+ * - unsure → null (caller treats as technical)
  */
 export function classifyHeadingRegister(headingText: string): SegmentRegister | null {
   const label = normalizeHeadingLabel(headingText);
   if (!label) return null;
-  // "About this pattern" must win over bare "pattern".
+  // Designer/about notes and intro/description must win over bare "notes"/"pattern".
   if (PROSE_HEADING_RE.test(label)) return 'prose';
   if (TECHNICAL_HEADING_RE.test(label)) return 'technical';
   return null;
@@ -140,56 +190,66 @@ function parseRegisterNodes(html: string): ClassifiedSegment[] {
     openFrames.splice(frameIndex, 1);
     const innerHtml = html.slice(frame.contentStart, match.index);
     const text = decodePlainText(innerHtml);
+    const isHeading = /^h[1-4]$/.test(frame.tagName)
+      || isEmphasizedParagraphHeading(frame.tagName, innerHtml);
     nodes.push({
       id: frame.id,
-      tagName,
+      tagName: frame.tagName,
       text,
-      isHeading: /^h[1-4]$/.test(frame.tagName),
+      isHeading,
       openingIndex: frame.openingIndex,
       openingTag: frame.openingTag,
       openingEnd: frame.openingEnd,
+      innerHtml,
     });
   }
 
   nodes.sort((a, b) => a.openingIndex - b.openingIndex);
 
-  let current: SegmentRegister = 'prose';
-  let seenTechnicalHeading = false;
+  // Technical by default. Prose only when positively marked.
+  let current: SegmentRegister = 'technical';
+  let seenTitle = false;
+  let inOpeningWindow = false;
   const classified: ClassifiedSegment[] = [];
 
   for (const node of nodes) {
-    // Table cells are always technical measurements / labels.
-    if (node.tagName === 'th' || node.tagName === 'td') {
-      classified.push({ ...node, register: 'technical' });
-      continue;
-    }
+    const contentForcesTech = node.tagName === 'li'
+      || node.tagName === 'th'
+      || node.tagName === 'td'
+      || forcesTechnicalContent(node.text);
 
     if (node.isHeading) {
       const headingRegister = classifyHeadingRegister(node.text);
-      if (headingRegister === 'technical') {
-        current = 'technical';
-        seenTechnicalHeading = true;
-      } else if (headingRegister === 'prose') {
-        current = 'prose';
-      } else if (seenTechnicalHeading) {
-        // Unsure heading after technical content has started → technical.
-        current = 'technical';
+      if (!seenTitle) {
+        // Title / first heading. Opening-window paragraphs may follow until
+        // the next heading; the title itself stays technical unless it is an
+        // explicit prose heading.
+        seenTitle = true;
+        inOpeningWindow = true;
+        current = headingRegister === 'prose' ? 'prose' : 'technical';
       } else {
-        // Title / subtitle still in the opening window → prose.
-        current = 'prose';
+        // Any later heading — recognised or not — ends the opening window.
+        inOpeningWindow = false;
+        current = headingRegister === 'prose' ? 'prose' : 'technical';
       }
-      classified.push({ ...node, register: current });
+
+      const register: SegmentRegister = contentForcesTech
+        ? 'technical'
+        : (headingRegister === 'prose' ? 'prose' : 'technical');
+      classified.push({ ...node, register });
       continue;
     }
 
-    // Opening body before the first technical heading stays prose
-    // (title blurb / intro paragraphs), even without an explicit prose heading.
-    if (!seenTechnicalHeading) {
-      classified.push({ ...node, register: 'prose' });
-      continue;
+    let register: SegmentRegister = 'technical';
+    if (!contentForcesTech) {
+      if (inOpeningWindow && node.tagName === 'p') {
+        register = 'prose';
+      } else if (current === 'prose') {
+        register = 'prose';
+      }
     }
 
-    classified.push({ ...node, register: current });
+    classified.push({ ...node, register });
   }
 
   return classified;
@@ -249,14 +309,21 @@ export function detectProseWordEchoes(text: string): string[] {
   return [...echoes];
 }
 
+function resolveRegister(node: ClassifiedSegment): SegmentRegister {
+  const labeled = readAttribute(node.openingTag, 'data-register');
+  if (labeled === 'prose' || labeled === 'technical') return labeled;
+  return node.register;
+}
+
 /**
  * Soft review warnings for word echoes inside prose segments only.
- * Never fails the job — callers only append to reviewWarnings.
+ * Prefer an existing data-register label (set before strip) over re-classifying
+ * translated HTML. Never fails the job — callers only append to reviewWarnings.
  */
 export function auditProseWordEchoes(html: string): TranslationTopologyWarning[] {
   const warnings: TranslationTopologyWarning[] = [];
   for (const node of classifySegmentRegisters(html)) {
-    if (node.register !== 'prose' || !node.text) continue;
+    if (resolveRegister(node) !== 'prose' || !node.text) continue;
     // Headings themselves rarely need this; focus on descriptive body copy.
     if (node.isHeading) continue;
     const echoes = detectProseWordEchoes(node.text);
@@ -280,9 +347,7 @@ export function auditProseWordEchoes(html: string): TranslationTopologyWarning[]
 /** Prompt rules shared by PDF and document translation system instructions. */
 export function createProseRegisterRules(sectionNumber: string, language: string): string {
   return `### ${sectionNumber}. PROSE vs TECHNICAL REGISTER:
-Pattern text falls into two registers. When a source element carries data-register="prose" or data-register="technical", honour that label. When the attribute is absent, classify by heading and position:
-- PROSE: title blurb, intro, description, designer notes, "about this pattern", story or marketing copy, and opening paragraphs before the first technical heading (Materials, Gauge, Sizes, Abbreviations, Instructions, Charts, Finishing, and similar).
-- TECHNICAL: materials, gauge, sizes, abbreviations, instructions, charts/legends, finishing steps, and any section you are unsure about (default to technical).
+Pattern text falls into two registers. Default to TECHNICAL. When a source element carries data-register="prose" or data-register="technical", honour that label. When the attribute is absent, apply prose rules only under an explicit intro/description heading (About, Intro, Introduction, Description, Designer's notes, Story, and clear equivalents). If in doubt, treat the segment as technical.
 
 For PROSE segments only:
 - Translate the meaning the way a native knitwear designer would write it in ${language}, not word for word.
@@ -290,6 +355,7 @@ For PROSE segments only:
 - Avoid calques such as Spanish "presenta" for English "features"; vary the verbs naturally for the target language.
 - Keep the tone warm but natural. Keep every fact, size, yarn name, and number exactly.
 - Locked glossary terms still apply.
+- If a stitch count, knitting abbreviation, size list, or repeat marker appears inside a prose segment, follow the TECHNICAL rules for that wording.
 
 For TECHNICAL segments: keep every existing technical, numeric, abbreviation, and instruction-fidelity rule exactly. Do not loosen numbers, sizes, abbreviations, repeat markers, or instruction wording for fluency.`;
 }
